@@ -1,0 +1,35 @@
+{
+  "name": "@openrig/renderer-webgl",
+  "version": "0.1.0",
+  "description": "WebGL2 premultiplied-alpha + FBO mask renderer, headless contact-sheet snapshotter, and standalone player exporter",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./renderer": {
+      "types": "./dist/renderer.d.ts",
+      "default": "./dist/renderer.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json && node ./scripts/build-browser.mjs"
+  },
+  "dependencies": {
+    "@openrig/core": "workspace:*",
+    "@openrig/modifiers": "workspace:*",
+    "@openrig/spec": "workspace:*",
+    "playwright-core": "^1.49.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.2"
+  },
+  "license": "Apache-2.0"
+}

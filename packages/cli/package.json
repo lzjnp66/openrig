@@ -1,0 +1,30 @@
+{
+  "name": "@openrig/cli",
+  "version": "0.1.0",
+  "description": "OpenRig CLI and local live-reload studio server",
+  "type": "module",
+  "bin": {
+    "openrig": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@openrig/core": "workspace:*",
+    "@openrig/importers": "workspace:*",
+    "@openrig/modifiers": "workspace:*",
+    "@openrig/renderer-webgl": "workspace:*",
+    "@openrig/spec": "workspace:*",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.13"
+  },
+  "license": "Apache-2.0"
+}
