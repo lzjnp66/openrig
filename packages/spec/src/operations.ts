@@ -1,6 +1,9 @@
 import { z } from "zod";
 import {
+  AssetDefSchema,
+  BlendModeSchema,
   ClipRefSchema,
+  GlueConstraintSchema,
   KeyformBindingSchema,
   MeshSpecSchema,
   OpenRigProject,
@@ -11,6 +14,7 @@ import {
   SemanticRoleSchema,
   SmartModifierSchema,
   Vec2Schema,
+  WarpBoundsSchema,
 } from "./schema.js";
 
 export const SceneOpSchema = z.discriminatedUnion("op", [
@@ -114,6 +118,51 @@ export const SceneOpSchema = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("remove_preset"),
     name: z.string().min(1),
+  }),
+  z.object({
+    op: z.literal("update_meta"),
+    name: z.string().min(1).optional(),
+    author: z.string().optional(),
+    canvas: z
+      .object({
+        width: z.number().positive(),
+        height: z.number().positive(),
+      })
+      .optional(),
+  }),
+  z.object({
+    op: z.literal("rename_node"),
+    nodeId: z.string().min(1),
+    name: z.string().min(1),
+  }),
+  z.object({
+    op: z.literal("set_blend_mode"),
+    nodeId: z.string().min(1),
+    blendMode: BlendModeSchema,
+  }),
+  z.object({
+    op: z.literal("set_warp_points"),
+    nodeId: z.string().min(1),
+    controlPoints: z.array(Vec2Schema),
+    bounds: WarpBoundsSchema.optional(),
+    interpolation: z.enum(["bilinear", "bicubic"]).optional(),
+  }),
+  z.object({
+    op: z.literal("upsert_asset"),
+    assetId: z.string().min(1),
+    asset: AssetDefSchema,
+  }),
+  z.object({
+    op: z.literal("remove_asset"),
+    assetId: z.string().min(1),
+  }),
+  z.object({
+    op: z.literal("upsert_glue"),
+    glue: GlueConstraintSchema,
+  }),
+  z.object({
+    op: z.literal("remove_glue"),
+    glueId: z.string().min(1),
   }),
 ]);
 export type SceneOp = z.infer<typeof SceneOpSchema>;
@@ -402,6 +451,125 @@ export function applyOperations(
           values: structuredClone(project.presets[op.name]),
         });
         delete project.presets[op.name];
+        break;
+      }
+      case "update_meta": {
+        const inv: Extract<SceneOp, { op: "update_meta" }> = { op: "update_meta" };
+        if (op.name !== undefined) {
+          inv.name = project.meta.name;
+          project.meta.name = op.name;
+        }
+        if ("author" in op) {
+          inv.author = project.meta.author;
+          if (op.author === undefined) {
+            delete project.meta.author;
+          } else {
+            project.meta.author = op.author;
+          }
+        }
+        if (op.canvas !== undefined) {
+          inv.canvas = {
+            width: project.meta.canvas.width,
+            height: project.meta.canvas.height,
+          };
+          project.meta.canvas = {
+            width: op.canvas.width,
+            height: op.canvas.height,
+          };
+        }
+        inverseOps.push(inv);
+        break;
+      }
+      case "rename_node": {
+        const node = findNode(project.nodes, op.nodeId);
+        if (!node) {
+          warnings.push(`Node not found for rename_node: ${op.nodeId}`);
+          break;
+        }
+        const prev = node.name;
+        node.name = op.name;
+        inverseOps.push({ op: "rename_node", nodeId: op.nodeId, name: prev });
+        break;
+      }
+      case "set_blend_mode": {
+        const node = findNode(project.nodes, op.nodeId);
+        if (!node || node.type !== "mesh") {
+          warnings.push(`Mesh node not found for set_blend_mode: ${op.nodeId}`);
+          break;
+        }
+        const prev = node.blendMode;
+        node.blendMode = op.blendMode;
+        inverseOps.push({ op: "set_blend_mode", nodeId: op.nodeId, blendMode: prev });
+        break;
+      }
+      case "set_warp_points": {
+        const node = findNode(project.nodes, op.nodeId);
+        if (!node || node.type !== "warp_deformer") {
+          warnings.push(`WarpDeformer node not found for set_warp_points: ${op.nodeId}`);
+          break;
+        }
+        const inv: Extract<SceneOp, { op: "set_warp_points" }> = {
+          op: "set_warp_points",
+          nodeId: op.nodeId,
+          controlPoints: node.controlPoints.map(([x, y]) => [x, y]),
+        };
+        node.controlPoints = op.controlPoints.map(([x, y]) => [x, y]);
+        if (op.bounds !== undefined) {
+          inv.bounds = structuredClone(node.bounds);
+          node.bounds = structuredClone(op.bounds);
+        }
+        if (op.interpolation !== undefined) {
+          inv.interpolation = node.interpolation;
+          node.interpolation = op.interpolation;
+        }
+        inverseOps.push(inv);
+        break;
+      }
+      case "upsert_asset": {
+        if (op.assetId in project.assets) {
+          const prev = structuredClone(project.assets[op.assetId]);
+          project.assets[op.assetId] = structuredClone(op.asset);
+          inverseOps.push({ op: "upsert_asset", assetId: op.assetId, asset: prev });
+        } else {
+          project.assets[op.assetId] = structuredClone(op.asset);
+          inverseOps.push({ op: "remove_asset", assetId: op.assetId });
+        }
+        break;
+      }
+      case "remove_asset": {
+        if (!(op.assetId in project.assets)) {
+          warnings.push(`Asset not found for remove_asset: ${op.assetId}`);
+          break;
+        }
+        const prev = structuredClone(project.assets[op.assetId]);
+        delete project.assets[op.assetId];
+        inverseOps.push({ op: "upsert_asset", assetId: op.assetId, asset: prev });
+        break;
+      }
+      case "upsert_glue": {
+        if (!project.glue) {
+          project.glue = [];
+        }
+        const idx = project.glue.findIndex((g) => g.id === op.glue.id);
+        if (idx >= 0) {
+          const prev = structuredClone(project.glue[idx]);
+          project.glue[idx] = structuredClone(op.glue);
+          inverseOps.push({ op: "upsert_glue", glue: prev });
+        } else {
+          project.glue.push(structuredClone(op.glue));
+          inverseOps.push({ op: "remove_glue", glueId: op.glue.id });
+        }
+        break;
+      }
+      case "remove_glue": {
+        const glueList = project.glue ?? [];
+        const idx = glueList.findIndex((g) => g.id === op.glueId);
+        if (idx < 0) {
+          warnings.push(`Glue constraint not found for remove_glue: ${op.glueId}`);
+          break;
+        }
+        const [removed] = glueList.splice(idx, 1);
+        inverseOps.push({ op: "upsert_glue", glue: structuredClone(removed) });
         break;
       }
     }

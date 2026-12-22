@@ -238,6 +238,9 @@ importers:
       '@openrig/core':
         specifier: workspace:*
         version: link:../core
+      '@openrig/importers':
+        specifier: workspace:*
+        version: link:../importers
       '@openrig/modifiers':
         specifier: workspace:*
         version: link:../modifiers

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { SceneOpSchema } from "@openrig/spec";
+import { KeyformPropertySchema, SceneOpSchema } from "@openrig/spec";
 import { z } from "zod";
 import {
   toolModifierBake,
@@ -10,13 +10,15 @@ import {
   toolProjectImport,
   toolProjectValidate,
   toolRenderContactSheet,
+  toolRigAutoSetup,
+  toolRigSynthesizeCorners,
   toolSceneApplyOps,
   toolSceneInspect,
 } from "./tools.js";
 
 const server = new McpServer({
   name: "openrig",
-  version: "0.1.0",
+  version: "0.2.0",
 });
 
 function ok(data: unknown) {
@@ -39,7 +41,7 @@ server.tool(
 
 server.tool(
   "scene_inspect",
-  "Inspect project metadata, nodes, roles, masks, modifiers, parameters, presets, and static validation diagnostics.",
+  "Inspect project metadata, nodes, transforms, warp deformers, keyforms, physics, glue, modifiers, parameters, presets, and static validation diagnostics.",
   { projectDir: z.string() },
   async (args) => ok(toolSceneInspect(args)),
 );
@@ -49,6 +51,26 @@ server.tool(
   "Apply a batch of validated atomic SceneOp mutations to rig.json and return inverseOps for undo.",
   { projectDir: z.string(), ops: z.array(SceneOpSchema) },
   async (args) => ok(toolSceneApplyOps(args)),
+);
+
+server.tool(
+  "rig_auto_setup",
+  "Heuristically infer semantic roles, parent/clip hierarchy, zDepth, pivots, and SmartModifiers for a project.",
+  { projectDir: z.string() },
+  async (args) => ok(toolRigAutoSetup(args)),
+);
+
+server.tool(
+  "rig_synthesize_corners",
+  "Synthesize missing 2D corner keyforms from 1D axis bindings on (paramX, paramY) for a target node property.",
+  {
+    projectDir: z.string(),
+    targetId: z.string(),
+    property: KeyformPropertySchema,
+    paramX: z.string(),
+    paramY: z.string(),
+  },
+  async (args) => ok(toolRigSynthesizeCorners(args)),
 );
 
 server.tool(

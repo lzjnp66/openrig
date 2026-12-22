@@ -1,9 +1,10 @@
-import { RotationDeformerNode, Vec2, WarpDeformerNode } from "@openrig/spec";
+import { MeshNode, RotationDeformerNode, Vec2, WarpDeformerNode } from "@openrig/spec";
 
 export interface EvaluatedRotationDeformer {
   type: "rotation_deformer";
   node: RotationDeformerNode;
   position: Vec2;
+  translation?: Vec2;
   rotation: number;
   scale: Vec2;
 }
@@ -14,7 +15,18 @@ export interface EvaluatedWarpDeformer {
   controlPoints: Vec2[];
 }
 
+export interface EvaluatedMeshTransform {
+  type: "mesh";
+  node: MeshNode;
+  pivot: Vec2;
+  translation: Vec2;
+  rotation: number;
+  scale: Vec2;
+  opacity: number;
+}
+
 export type EvaluatedDeformer = EvaluatedRotationDeformer | EvaluatedWarpDeformer;
+export type EvaluatedTransformStep = EvaluatedDeformer | EvaluatedMeshTransform;
 
 function catmullRom1D(p0: number, p1: number, p2: number, p3: number, t: number): number {
   const t2 = t * t;
@@ -115,19 +127,69 @@ export function evaluateWarpPoint(
   return [outX, outY];
 }
 
+function applyPivotAffine(
+  pt: Vec2,
+  pivot: Vec2,
+  scale: Vec2,
+  rotationDeg: number,
+  translation: Vec2,
+): Vec2 {
+  const [px, py] = pivot;
+  const [sx, sy] = scale;
+  const [tx, ty] = translation;
+  const rad = (rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = (pt[0] - px) * sx;
+  const dy = (pt[1] - py) * sy;
+  return [px + dx * cos - dy * sin + tx, py + dx * sin + dy * cos + ty];
+}
+
+function invertPivotAffine(
+  pt: Vec2,
+  pivot: Vec2,
+  scale: Vec2,
+  rotationDeg: number,
+  translation: Vec2,
+): Vec2 {
+  const [px, py] = pivot;
+  const [sx, sy] = scale;
+  const [tx, ty] = translation;
+  const rad = (rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const rx = pt[0] - tx - px;
+  const ry = pt[1] - ty - py;
+  const dx = rx * cos + ry * sin;
+  const dy = -rx * sin + ry * cos;
+  return [
+    px + (Math.abs(sx) > 1e-8 ? dx / sx : dx),
+    py + (Math.abs(sy) > 1e-8 ? dy / sy : dy),
+  ];
+}
+
 export function applySingleDeformer(
   pt: Vec2,
-  deformer: EvaluatedDeformer,
+  deformer: EvaluatedTransformStep,
 ): Vec2 {
   if (deformer.type === "rotation_deformer") {
-    const [px, py] = deformer.position;
-    const [sx, sy] = deformer.scale;
-    const rad = (deformer.rotation * Math.PI) / 180;
-    const cos = Math.cos(rad);
-    const sin = Math.sin(rad);
-    const dx = (pt[0] - px) * sx;
-    const dy = (pt[1] - py) * sy;
-    return [px + dx * cos - dy * sin, py + dx * sin + dy * cos];
+    return applyPivotAffine(
+      pt,
+      deformer.position,
+      deformer.scale,
+      deformer.rotation,
+      deformer.translation ?? [0, 0],
+    );
+  }
+
+  if (deformer.type === "mesh") {
+    return applyPivotAffine(
+      pt,
+      deformer.pivot,
+      deformer.scale,
+      deformer.rotation,
+      deformer.translation,
+    );
   }
 
   const { bounds, cols, rows, interpolation } = deformer.node;
@@ -137,12 +199,110 @@ export function applySingleDeformer(
 }
 
 /**
- * Applies a chain of ancestor deformers ordered from nearest parent to root.
+ * Inverts a single evaluated transform step (analytical for RotationDeformer & MeshNode,
+ * bounded Newton-Raphson for WarpDeformer).
  */
-export function applyDeformerChain(pt: Vec2, chain: EvaluatedDeformer[]): Vec2 {
+export function invertSingleTransformStep(
+  pt: Vec2,
+  step: EvaluatedTransformStep,
+): Vec2 {
+  if (step.type === "rotation_deformer") {
+    return invertPivotAffine(
+      pt,
+      step.position,
+      step.scale,
+      step.rotation,
+      step.translation ?? [0, 0],
+    );
+  }
+
+  if (step.type === "mesh") {
+    return invertPivotAffine(
+      pt,
+      step.pivot,
+      step.scale,
+      step.rotation,
+      step.translation,
+    );
+  }
+
+  const { bounds, cols, rows, interpolation } = step.node;
+  let u = (pt[0] - bounds.x) / bounds.width;
+  let v = (pt[1] - bounds.y) / bounds.height;
+  const eps = 1e-4;
+  const maxIter = 24;
+
+  for (let iter = 0; iter < maxIter; iter++) {
+    const f = evaluateWarpPoint(u, v, cols, rows, step.controlPoints, interpolation);
+    const errX = pt[0] - f[0];
+    const errY = pt[1] - f[1];
+    const err2 = errX * errX + errY * errY;
+    if (err2 < 1e-10) break;
+
+    const fu = evaluateWarpPoint(u + eps, v, cols, rows, step.controlPoints, interpolation);
+    const fv = evaluateWarpPoint(u, v + eps, cols, rows, step.controlPoints, interpolation);
+    const j00 = (fu[0] - f[0]) / eps;
+    const j10 = (fu[1] - f[1]) / eps;
+    const j01 = (fv[0] - f[0]) / eps;
+    const j11 = (fv[1] - f[1]) / eps;
+    const det = j00 * j11 - j01 * j10;
+    if (Math.abs(det) < 1e-8) break;
+
+    let du = (j11 * errX - j01 * errY) / det;
+    let dv = (-j10 * errX + j00 * errY) / det;
+
+    // Bound step size per iteration
+    const maxStep = Math.max(Math.abs(du), Math.abs(dv));
+    if (maxStep > 0.5) {
+      const s = 0.5 / maxStep;
+      du *= s;
+      dv *= s;
+    }
+
+    let alpha = 1;
+    let accepted = false;
+    for (let ls = 0; ls < 4; ls++) {
+      const nu = Math.max(-1, Math.min(2, u + alpha * du));
+      const nv = Math.max(-1, Math.min(2, v + alpha * dv));
+      const nf = evaluateWarpPoint(nu, nv, cols, rows, step.controlPoints, interpolation);
+      const nx = pt[0] - nf[0];
+      const ny = pt[1] - nf[1];
+      if (nx * nx + ny * ny <= err2 + 1e-12) {
+        u = nu;
+        v = nv;
+        accepted = true;
+        break;
+      }
+      alpha *= 0.5;
+    }
+    if (!accepted) {
+      u = Math.max(-1, Math.min(2, u + alpha * du));
+      v = Math.max(-1, Math.min(2, v + alpha * dv));
+    }
+  }
+
+  return [bounds.x + u * bounds.width, bounds.y + v * bounds.height];
+}
+
+/**
+ * Applies a chain of ancestor transforms/deformers ordered from nearest parent to root.
+ */
+export function applyDeformerChain(pt: Vec2, chain: EvaluatedTransformStep[]): Vec2 {
   let cur: Vec2 = [pt[0], pt[1]];
   for (let i = 0; i < chain.length; i++) {
     cur = applySingleDeformer(cur, chain[i]);
+  }
+  return cur;
+}
+
+/**
+ * Inverts a chain of ancestor transforms/deformers ordered from nearest parent to root
+ * (applying inverses in reverse order: root down to nearest parent).
+ */
+export function invertDeformerChain(pt: Vec2, chain: EvaluatedTransformStep[]): Vec2 {
+  let cur: Vec2 = [pt[0], pt[1]];
+  for (let i = chain.length - 1; i >= 0; i--) {
+    cur = invertSingleTransformStep(cur, chain[i]);
   }
   return cur;
 }

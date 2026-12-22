@@ -14,8 +14,13 @@ import {
   EvaluatedMesh,
   ModifierCompiler,
 } from "./types.js";
-import { applyDeformerChain, EvaluatedDeformer } from "./deformer.js";
-import { evaluateKeyforms } from "./interpolator.js";
+import {
+  applyDeformerChain,
+  EvaluatedMeshTransform,
+  EvaluatedTransformStep,
+  invertDeformerChain,
+} from "./deformer.js";
+import { EvaluatedPropertyMap, evaluateKeyforms } from "./interpolator.js";
 import { defaultMeshGenerator, MeshData } from "./mesh.js";
 import { PhysicsEngine } from "./physics.js";
 
@@ -26,6 +31,191 @@ function isVec2(v: unknown): v is Vec2 {
     typeof v[0] === "number" &&
     typeof v[1] === "number"
   );
+}
+
+function buildEvalStepMap(
+  nodes: SceneNode[],
+  assets: OpenRigProject["assets"],
+  evaluatedProps: EvaluatedPropertyMap,
+): Map<string, EvaluatedTransformStep> {
+  const evalStepMap = new Map<string, EvaluatedTransformStep>();
+  for (const node of nodes) {
+    const props = evaluatedProps.get(node.id);
+    if (node.type === "rotation_deformer") {
+      const dPos: Vec2 = isVec2(props?.position) ? props.position : [0, 0];
+      const dRot = typeof props?.rotation === "number" ? props.rotation : 0;
+      const dScale: Vec2 = isVec2(props?.scale) ? props.scale : [1, 1];
+      evalStepMap.set(node.id, {
+        type: "rotation_deformer",
+        node,
+        position: [node.position[0], node.position[1]],
+        translation: dPos,
+        rotation: node.rotation + dRot,
+        scale: [node.scale[0] * dScale[0], node.scale[1] * dScale[1]],
+      });
+    } else if (node.type === "warp_deformer") {
+      const deltas = Array.isArray(props?.warp_deltas)
+        ? (props.warp_deltas as Vec2[])
+        : null;
+      const pts: Vec2[] = node.controlPoints.map((pt, i) => {
+        const d = deltas?.[i];
+        return d ? [pt[0] + d[0], pt[1] + d[1]] : [pt[0], pt[1]];
+      });
+      evalStepMap.set(node.id, {
+        type: "warp_deformer",
+        node,
+        controlPoints: pts,
+      });
+    } else {
+      const asset = assets[node.assetId];
+      const assetW = asset ? asset.width : 0;
+      const assetH = asset ? asset.height : 0;
+      const dPos: Vec2 = isVec2(props?.position) ? props.position : [0, 0];
+      const dRot = typeof props?.rotation === "number" ? props.rotation : 0;
+      const dScale: Vec2 = isVec2(props?.scale) ? props.scale : [1, 1];
+      const dOp = typeof props?.opacity === "number" ? props.opacity : 1;
+      evalStepMap.set(node.id, {
+        type: "mesh",
+        node,
+        pivot: [
+          node.position[0] + node.pivot[0] * assetW,
+          node.position[1] + node.pivot[1] * assetH,
+        ],
+        translation: dPos,
+        rotation: node.rotation + dRot,
+        scale: [node.scale[0] * dScale[0], node.scale[1] * dScale[1]],
+        opacity: node.opacity * dOp,
+      });
+    }
+  }
+  return evalStepMap;
+}
+
+function collectAncestorChain(
+  nodeId: string,
+  nodeMap: Map<string, SceneNode>,
+  evalStepMap: Map<string, EvaluatedTransformStep>,
+): EvaluatedTransformStep[] {
+  const chain: EvaluatedTransformStep[] = [];
+  const seen = new Set<string>([nodeId]);
+  let cur = nodeMap.get(nodeId)?.parentId ?? null;
+  while (cur !== null && !seen.has(cur)) {
+    seen.add(cur);
+    const parentNode = nodeMap.get(cur);
+    if (!parentNode) break;
+    const step = evalStepMap.get(cur);
+    if (step) chain.push(step);
+    cur = parentNode.parentId;
+  }
+  return chain;
+}
+
+function computeBounds(vertices: Float32Array): {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+} {
+  if (vertices.length < 2) {
+    return { x: 0, y: 0, width: 1, height: 1 };
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < vertices.length; i += 2) {
+    const wx = vertices[i];
+    const wy = vertices[i + 1];
+    if (wx < minX) minX = wx;
+    if (wy < minY) minY = wy;
+    if (wx > maxX) maxX = wx;
+    if (wy > maxY) maxY = wy;
+  }
+  return {
+    x: minX,
+    y: minY,
+    width: Math.max(1, maxX - minX),
+    height: Math.max(1, maxY - minY),
+  };
+}
+
+/**
+ * Transforms a canvas-space point into the local rest space of `warpId`
+ * by inverting the evaluated ancestor chain above `warpId` (root down to `warpId.parentId`).
+ */
+export function canvasToWarpLocal(
+  canvasPt: Vec2,
+  warpId: string,
+  project: OpenRigProject,
+  paramValues: Record<string, number> = {},
+): Vec2 {
+  const fullParams: Record<string, number> = {};
+  for (const p of project.parameters) fullParams[p.id] = p.default;
+  for (const [k, v] of Object.entries(paramValues)) fullParams[k] = v;
+
+  const evaluatedProps = evaluateKeyforms(project.keyforms, fullParams);
+  const nodeMap = new Map<string, SceneNode>();
+  for (const n of project.nodes) nodeMap.set(n.id, n);
+
+  if (!nodeMap.has(warpId)) {
+    return [canvasPt[0], canvasPt[1]];
+  }
+
+  const evalStepMap = buildEvalStepMap(project.nodes, project.assets, evaluatedProps);
+  const chain = collectAncestorChain(warpId, nodeMap, evalStepMap);
+  if (chain.length === 0) return [canvasPt[0], canvasPt[1]];
+  return invertDeformerChain(canvasPt, chain);
+}
+
+/**
+ * Automatically discovers matching seam vertex pairs between two evaluated meshes
+ * within `maxDistancePx`.
+ */
+export function createAutoGluePairs(
+  frame: EvaluatedFrame,
+  meshAId: string,
+  meshBId: string,
+  maxDistancePx = 8,
+): Array<{ indexA: number; indexB: number; weight: number }> {
+  if (meshAId === meshBId || maxDistancePx < 0) return [];
+  const meshA = frame.meshes.find((m) => m.nodeId === meshAId);
+  const meshB = frame.meshes.find((m) => m.nodeId === meshBId);
+  if (!meshA || !meshB) return [];
+
+  const countA = Math.floor(meshA.vertices.length / 2);
+  const countB = Math.floor(meshB.vertices.length / 2);
+  if (countA === 0 || countB === 0) return [];
+
+  const maxDistSq = maxDistancePx * maxDistancePx;
+  const pairs: Array<{ indexA: number; indexB: number; weight: number }> = [];
+
+  for (let i = 0; i < countA; i++) {
+    const ax = meshA.vertices[i * 2];
+    const ay = meshA.vertices[i * 2 + 1];
+    let bestJ = -1;
+    let bestDistSq = maxDistSq;
+
+    for (let j = 0; j < countB; j++) {
+      const dx = ax - meshB.vertices[j * 2];
+      const dy = ay - meshB.vertices[j * 2 + 1];
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= bestDistSq) {
+        bestDistSq = d2;
+        bestJ = j;
+      }
+    }
+
+    if (bestJ >= 0) {
+      const dist = Math.sqrt(bestDistSq);
+      const weight =
+        maxDistancePx <= 1e-6
+          ? 1
+          : Math.max(0.2, Math.min(1, 1 - 0.8 * (dist / maxDistancePx)));
+      pairs.push({ indexA: i, indexB: bestJ, weight });
+    }
+  }
+
+  return pairs;
 }
 
 export class RigRuntime {
@@ -65,6 +255,29 @@ export class RigRuntime {
 
   getAllParameters(): ParameterDef[] {
     return this.compiledParams;
+  }
+
+  canvasToWarpLocal(
+    canvasPt: Vec2,
+    warpId: string,
+    paramValues: Record<string, number> = {},
+  ): Vec2 {
+    const fullParams: Record<string, number> = {};
+    for (const p of this.compiledParams) fullParams[p.id] = p.default;
+    for (const [k, v] of Object.entries(paramValues)) fullParams[k] = v;
+
+    const evaluatedProps = evaluateKeyforms(this.compiledKeyforms, fullParams);
+    const nodeMap = new Map<string, SceneNode>();
+    for (const n of this.compiledNodes) nodeMap.set(n.id, n);
+
+    if (!nodeMap.has(warpId)) {
+      return [canvasPt[0], canvasPt[1]];
+    }
+
+    const evalStepMap = buildEvalStepMap(this.compiledNodes, this.project.assets, evaluatedProps);
+    const chain = collectAncestorChain(warpId, nodeMap, evalStepMap);
+    if (chain.length === 0) return [canvasPt[0], canvasPt[1]];
+    return invertDeformerChain(canvasPt, chain);
   }
 
   private rebuild(): void {
@@ -179,104 +392,14 @@ export class RigRuntime {
     const nodeMap = new Map<string, SceneNode>();
     for (const n of this.compiledNodes) nodeMap.set(n.id, n);
 
-    const evalDeformerMap = new Map<string, EvaluatedDeformer>();
+    const evalStepMap = buildEvalStepMap(this.compiledNodes, this.project.assets, evaluatedProps);
     const debugWarps: DebugWarpOverlay[] = [];
-
-    // Pre-evaluate deformer states
-    for (const node of this.compiledNodes) {
-      if (node.type === "rotation_deformer") {
-        const props = evaluatedProps.get(node.id);
-        const dPos = isVec2(props?.position) ? props.position : [0, 0];
-        const dRot = typeof props?.rotation === "number" ? props.rotation : 0;
-        const dScale = isVec2(props?.scale) ? props.scale : [1, 1];
-        evalDeformerMap.set(node.id, {
-          type: "rotation_deformer",
-          node,
-          position: [node.position[0] + dPos[0], node.position[1] + dPos[1]],
-          rotation: node.rotation + dRot,
-          scale: [node.scale[0] * dScale[0], node.scale[1] * dScale[1]],
-        });
-      } else if (node.type === "warp_deformer") {
-        const props = evaluatedProps.get(node.id);
-        const deltas = Array.isArray(props?.warp_deltas)
-          ? (props.warp_deltas as Vec2[])
-          : null;
-        const pts: Vec2[] = node.controlPoints.map((pt, i) => {
-          const d = deltas?.[i];
-          return d ? [pt[0] + d[0], pt[1] + d[1]] : [pt[0], pt[1]];
-        });
-        evalDeformerMap.set(node.id, {
-          type: "warp_deformer",
-          node,
-          controlPoints: pts,
-        });
-      }
-    }
-
-    // Collect transformed warp overlays (respecting parent deformers!)
-    const getChain = (nodeId: string): EvaluatedDeformer[] => {
-      const chain: EvaluatedDeformer[] = [];
-      const seen = new Set<string>([nodeId]);
-      let cur = nodeMap.get(nodeId)?.parentId ?? null;
-      while (cur !== null && !seen.has(cur)) {
-        seen.add(cur);
-        const parentNode = nodeMap.get(cur);
-        if (!parentNode) break;
-        const d = evalDeformerMap.get(cur);
-        if (d) chain.push(d);
-        cur = parentNode.parentId;
-      }
-      return chain;
-    };
-
-    const getMeshTransformChain = (node: SceneNode): {
-      posOffset: Vec2;
-      rotOffset: number;
-      scaleMul: Vec2;
-      opacityMul: number;
-      deformers: EvaluatedDeformer[];
-    } => {
-      let posX = 0;
-      let posY = 0;
-      let rot = 0;
-      let sx = 1;
-      let sy = 1;
-      let op = 1;
-      const deformers: EvaluatedDeformer[] = [];
-
-      const seen = new Set<string>([node.id]);
-      let cur = node.parentId;
-      while (cur !== null && !seen.has(cur)) {
-        seen.add(cur);
-        const parentNode = nodeMap.get(cur);
-        if (!parentNode) break;
-        const pProps = evaluatedProps.get(cur);
-        if (parentNode.type === "mesh") {
-          const dp = isVec2(pProps?.position) ? pProps.position : [0, 0];
-          const dr = typeof pProps?.rotation === "number" ? pProps.rotation : 0;
-          const ds = isVec2(pProps?.scale) ? pProps.scale : [1, 1];
-          const dop = typeof pProps?.opacity === "number" ? pProps.opacity : 1;
-          posX += dp[0];
-          posY += dp[1];
-          rot += dr + parentNode.rotation;
-          sx *= ds[0] * parentNode.scale[0];
-          sy *= ds[1] * parentNode.scale[1];
-          op *= dop * parentNode.opacity;
-        } else {
-          const d = evalDeformerMap.get(cur);
-          if (d) deformers.push(d);
-        }
-        cur = parentNode.parentId;
-      }
-
-      return { posOffset: [posX, posY], rotOffset: rot, scaleMul: [sx, sy], opacityMul: op, deformers };
-    };
 
     for (const node of this.compiledNodes) {
       if (node.type !== "warp_deformer") continue;
-      const d = evalDeformerMap.get(node.id);
+      const d = evalStepMap.get(node.id);
       if (!d || d.type !== "warp_deformer") continue;
-      const chain = getChain(node.id);
+      const chain = collectAncestorChain(node.id, nodeMap, evalStepMap);
       const worldPts = d.controlPoints.map((pt) => applyDeformerChain(pt, chain));
       debugWarps.push({
         nodeId: node.id,
@@ -294,117 +417,117 @@ export class RigRuntime {
       const meshData = this.getOrBuildMesh(node);
       if (!meshData) continue;
 
-      const props = evaluatedProps.get(node.id);
-      const dPos = isVec2(props?.position) ? props.position : [0, 0];
-      const dRot = typeof props?.rotation === "number" ? props.rotation : 0;
-      const dScale = isVec2(props?.scale) ? props.scale : [1, 1];
-      const dOp = typeof props?.opacity === "number" ? props.opacity : 1;
+      const ownStep = evalStepMap.get(node.id) as EvaluatedMeshTransform;
+      const chain = collectAncestorChain(node.id, nodeMap, evalStepMap);
 
-      const chain = getMeshTransformChain(node);
-      const localW = meshData.width;
-      const localH = meshData.height;
-      const pivotLocalX = node.pivot[0] * localW;
-      const pivotLocalY = node.pivot[1] * localH;
+      let opacityMul = 1;
+      for (const step of chain) {
+        if (step.type === "mesh") {
+          opacityMul *= step.opacity;
+        }
+      }
 
-      const ownSx = node.scale[0] * dScale[0];
-      const ownSy = node.scale[1] * dScale[1];
-      const ownRot = ((node.rotation + dRot) * Math.PI) / 180;
+      const pivotLocalX = node.pivot[0] * meshData.width;
+      const pivotLocalY = node.pivot[1] * meshData.height;
+
+      const ownSx = ownStep.scale[0];
+      const ownSy = ownStep.scale[1];
+      const ownRot = (ownStep.rotation * Math.PI) / 180;
       const ownCos = Math.cos(ownRot);
       const ownSin = Math.sin(ownRot);
 
-      const baseX = node.position[0] + dPos[0] + pivotLocalX;
-      const baseY = node.position[1] + dPos[1] + pivotLocalY;
-
-      // Walk upward past non-mesh deformers to find nearest ancestor mesh pivot (e.g. head)
-      let ancestorMesh: MeshNode | undefined;
-      let cursor = node.parentId;
-      const seenAnc = new Set<string>([node.id]);
-      while (cursor !== null && !seenAnc.has(cursor)) {
-        seenAnc.add(cursor);
-        const pNode = nodeMap.get(cursor);
-        if (!pNode) break;
-        if (pNode.type === "mesh") {
-          ancestorMesh = pNode;
-          break;
-        }
-        cursor = pNode.parentId;
-      }
-
-      let parentPivotCanvas: Vec2 | null = null;
-      let parentRad = 0;
-      if (ancestorMesh) {
-        const assetP = this.project.assets[ancestorMesh.assetId];
-        const ppProps = evaluatedProps.get(ancestorMesh.id);
-        const ppPos = isVec2(ppProps?.position) ? ppProps.position : [0, 0];
-        if (assetP) {
-          parentPivotCanvas = [
-            ancestorMesh.position[0] + ppPos[0] + ancestorMesh.pivot[0] * assetP.width,
-            ancestorMesh.position[1] + ppPos[1] + ancestorMesh.pivot[1] * assetP.height,
-          ];
-          parentRad = (chain.rotOffset * Math.PI) / 180;
-        }
-      }
-      const pCos = Math.cos(parentRad);
-      const pSin = Math.sin(parentRad);
+      const baseX = ownStep.pivot[0] + ownStep.translation[0];
+      const baseY = ownStep.pivot[1] + ownStep.translation[1];
 
       const vxOut = new Float32Array(meshData.vertices.length);
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
-
       for (let i = 0; i < meshData.vertices.length; i += 2) {
         const lx = (meshData.vertices[i] - pivotLocalX) * ownSx;
         const ly = (meshData.vertices[i + 1] - pivotLocalY) * ownSy;
         let wx = baseX + lx * ownCos - ly * ownSin;
         let wy = baseY + lx * ownSin + ly * ownCos;
 
-        // First apply warp/rotation deformers in ancestor chain
-        if (chain.deformers.length > 0) {
-          const transformed = applyDeformerChain([wx, wy], chain.deformers);
+        if (chain.length > 0) {
+          const transformed = applyDeformerChain([wx, wy], chain);
           wx = transformed[0];
           wy = transformed[1];
         }
 
-        // Apply parent mesh inherited translation & rotation
-        if (parentPivotCanvas && parentRad !== 0) {
-          const rx = wx - parentPivotCanvas[0];
-          const ry = wy - parentPivotCanvas[1];
-          wx = parentPivotCanvas[0] + rx * pCos - ry * pSin;
-          wy = parentPivotCanvas[1] + rx * pSin + ry * pCos;
-        }
-        wx += chain.posOffset[0];
-        wy += chain.posOffset[1];
-
         vxOut[i] = wx;
         vxOut[i + 1] = wy;
-        if (wx < minX) minX = wx;
-        if (wy < minY) minY = wy;
-        if (wx > maxX) maxX = wx;
-        if (wy > maxY) maxY = wy;
       }
 
-      const pivotWorld = applyDeformerChain([baseX, baseY], chain.deformers);
+      const pivotCanvas =
+        chain.length > 0 ? applyDeformerChain([baseX, baseY], chain) : ([baseX, baseY] as Vec2);
+
       meshes.push({
         nodeId: node.id,
         name: node.name,
         assetId: node.assetId,
         drawOrder: node.drawOrder,
-        opacity: Math.max(0, Math.min(1, node.opacity * dOp * chain.opacityMul)),
+        opacity: Math.max(0, Math.min(1, ownStep.opacity * opacityMul)),
         visible: node.visible,
         blendMode: node.blendMode,
         clipTo: node.clipTo,
         vertices: vxOut,
         uvs: meshData.uvs,
         indices: meshData.indices,
-        pivotCanvas: [pivotWorld[0] + chain.posOffset[0], pivotWorld[1] + chain.posOffset[1]],
-        bounds: {
-          x: minX,
-          y: minY,
-          width: Math.max(1, maxX - minX),
-          height: Math.max(1, maxY - minY),
-        },
+        pivotCanvas,
+        bounds: computeBounds(vxOut),
       });
+    }
+
+    // Glue Seam Constraint Pass
+    const glueList = this.project.glue ?? [];
+    if (glueList.length > 0) {
+      const meshMap = new Map<string, EvaluatedMesh>();
+      for (const m of meshes) meshMap.set(m.nodeId, m);
+      const modifiedMeshes = new Set<EvaluatedMesh>();
+
+      for (const glue of glueList) {
+        if (!glue.enabled || glue.meshAId === glue.meshBId) continue;
+        const meshA = meshMap.get(glue.meshAId);
+        const meshB = meshMap.get(glue.meshBId);
+        if (!meshA || !meshB) continue;
+
+        const countA = meshA.vertices.length / 2;
+        const countB = meshB.vertices.length / 2;
+        for (const pair of glue.pairs) {
+          if (
+            !Number.isInteger(pair.indexA) ||
+            !Number.isInteger(pair.indexB) ||
+            pair.indexA < 0 ||
+            pair.indexB < 0 ||
+            pair.indexA >= countA ||
+            pair.indexB >= countB
+          ) {
+            continue;
+          }
+          const w = Math.max(0, Math.min(1, glue.strength * (pair.weight ?? 1)));
+          if (w <= 0) continue;
+
+          const ia = pair.indexA * 2;
+          const ib = pair.indexB * 2;
+          const vAx = meshA.vertices[ia];
+          const vAy = meshA.vertices[ia + 1];
+          const vBx = meshB.vertices[ib];
+          const vBy = meshB.vertices[ib + 1];
+
+          const targetX = vAx * (1 - glue.bias) + vBx * glue.bias;
+          const targetY = vAy * (1 - glue.bias) + vBy * glue.bias;
+
+          meshA.vertices[ia] = vAx + (targetX - vAx) * w;
+          meshA.vertices[ia + 1] = vAy + (targetY - vAy) * w;
+          meshB.vertices[ib] = vBx + (targetX - vBx) * w;
+          meshB.vertices[ib + 1] = vBy + (targetY - vBy) * w;
+
+          modifiedMeshes.add(meshA);
+          modifiedMeshes.add(meshB);
+        }
+      }
+
+      for (const m of modifiedMeshes) {
+        m.bounds = computeBounds(m.vertices);
+      }
     }
 
     meshes.sort((a, b) => a.drawOrder - b.drawOrder);

@@ -1,6 +1,6 @@
 {
   "name": "@openrig/renderer-webgl",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "WebGL2 premultiplied-alpha + FBO mask renderer, headless contact-sheet snapshotter, and standalone player exporter",
   "type": "module",
   "main": "./dist/index.js",

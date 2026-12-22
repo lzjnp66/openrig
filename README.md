@@ -1,34 +1,47 @@
 # OpenRig
 
-开源、新手友好、AI Agent 原生（Agent-Native）且底层可平滑演进至 Live2D 级别的 2D 动态立绘编辑器与运行时引擎。
+开源、新手友好、AI Agent 原生（Agent-Native）且底层可平滑演进至 Live2D 级别的 2D 动态立绘编辑器与运行时引擎（v0.2）。
 
-> **核心理念**：底层从 Day 1 采用 **ArtMesh + 嵌套 Deformer 树 + N 维 Parameter Keyform 表 + 弹簧阻尼物理 + WebGL2 离屏遮罩** 的统一求值模型；上层通过可一键 **`Bake`（展开精修）** 的语义修改器（Smart Modifiers）把门槛降到 5 分钟上手，同时让 Coding / 多模态 Agent 能通过 CLI + MCP + 多宫格无头渲染对比图实现端到端自动绑定与视觉自检。
+> **核心理念**：底层从 Day 1 采用 **ArtMesh + 嵌套 Deformer 树 + N 维 Parameter Keyform 表 + 弹簧阻尼物理 + 接缝 Glue 约束 + WebGL2 离屏遮罩** 的统一求值模型；上层通过可一键 **`Bake`（展开精修）** 的语义修改器（Smart Modifiers）与启发式自动绑定把门槛降到 5 分钟上手，同时让 Coding / 多模态 Agent 能通过 CLI + 10 个正交 MCP 工具 + 多宫格无头渲染对比图实现端到端自动绑定与视觉自检。
 
-## 特性（v0.1）
+## 特性（v0.2）
 
-- **开放、Git 友好的工程协议 (`@openrig/spec`)**：`rig.json` + 分层 PNG，扁平节点表 + `parentId` 树结构，Zod 强校验与可逆原子操作 `SceneOp[]`。
-- **纯数学求值内核 (`@openrig/core`)**：零 DOM 依赖，支持自动细分子网格、N 维线性关键形插值、嵌套 `RotationDeformer` 与 `M×N WarpDeformer`（双线性 / Catmull-Rom 双三次插值）、固定时间步长弹簧阻尼摆物理，内置 12 层程序化二次元演示立绘生成器。
-- **语义积木与一键展开 (`@openrig/modifiers`)**：内置 `breath`（呼吸）、`blink`（眨眼）、`hair_sway`（发丝柔体物理飘动）、`head_parallax`（伪 2.5D 视线与微转头），均支持实时 `compile` 与无损 `bake`。
-- **WebGL2 渲染器与导出 (`@openrig/renderer-webgl`)**：统一预乘 Alpha 防黑边、`normal/multiply/screen/add` 混合、离屏 FBO 正/反遮罩（`clipTo`）、复用本机 Chrome 的无头六宫格对比图渲染、一键导出独立网页/OBS 播放器。
-- **素材导入与识图辅助 (`@openrig/importers`)**：基于 `ag-psd`（纯 JS，零原生 C++ 依赖）解析分层 PSD 与透明 PNG 文件夹，自动导出带编号的 `labeled_overview.png` 辅助多模态 Agent 识层。
-- **CLI、MCP Server 与 Agent Skill**：提供 `openrig` CLI、8 个正交 MCP 工具及 `skills/openrig-artist/SKILL.md`，支持 `openrig studio` 文件监听与 WebSocket 实时热更新。
-- **可视化工作台 (`@openrig/editor`)**：React + Vite + Tailwind + Zustand，默认「新手积木模式」，一键切入「高级网格模式」拖拽 `WarpDeformer` 控制点与执行 `Bake`。
+- **开放、Git 友好的工程协议 (`@openrig/spec`)**：`schemaVersion: "0.2.0"`（兼容读取 v0.1 并提供 `migrateProject` 无损升级），新增 `GlueConstraint` 接缝约束与 `lip_sync` 口型修改器，提供 30 种可逆原子操作 `SceneOp[]` 与增强型 `validateProject` 诊断（关键形值类型与 `warp_deltas` 数量校验、物理参数检查、`clipTo` 循环依赖检测、`glue` 顶点越界检查）。
+- **纯数学求值内核 (`@openrig/core`)**：零 DOM 依赖，支持**基于 Alpha 轮廓的纯 TS Delaunay 网格生成**（`generateContourMeshFromRgba`）与矩形子网格、**2D 四角自动合成**（`buildCornerSynthesisOps`）及稀疏多维网格最近邻插值、逐层顺序求值的父级变换链（`MeshNode`、`RotationDeformer` 含平移、`M×N WarpDeformer` 双线性 / Catmull-Rom 双三次插值及局部逆变换 `canvasToWarpLocal`）、**接缝 Glue 约束求解**与自动配对（`createAutoGluePairs`）、固定时间步长（`1/120s`）弹簧阻尼摆物理，以及无 Node 依赖的 13 层程序化演示立绘生成器（`@openrig/core/demo-raw` & `@openrig/core/demo`）。
+- **语义积木与一键展开 (`@openrig/modifiers`)**：内置 5 种语义修改器——`breath`（呼吸）、`blink`（眨眼）、`hair_sway`（发丝柔体物理飘动）、`head_parallax`（伪 2.5D 视线与微转头，支持 `mesh` 与 `rotation_deformer` 头部节点）与 `lip_sync`（张嘴/微笑口型与下颌联动），均支持实时 `compile` 与无损 `bakeModifier`（禁止对未启用的修改器执行 Bake）。
+- **WebGL2 渲染器与导出 (`@openrig/renderer-webgl`)**：统一预乘 Alpha 防黑边、`normal/multiply/screen/add` 混合、离屏 FBO 正/反遮罩（`clipTo`）、跨平台（Windows/macOS/Linux）Chrome/Edge 无头渲染 `renderContactSheet`（支持 `poseOverrides` 临时姿态覆盖）与单帧 `renderPoseFrame`，一键导出带预设快切胶囊、待机/跟随切换与重置按钮的独立网页/OBS（`?transparent=1`）播放器。
+- **素材导入、自动绑定与识图辅助 (`@openrig/importers`)**：基于 `ag-psd`（纯 JS，零原生 C++ 依赖）解析分层 PSD（完整继承父图层组 `hidden` 与 `opacity`）与透明 PNG 文件夹（默认自动裁切透明边距并记录 `trimBox`），导出带编号的 `labeled_overview.png`，并提供无 Node 依赖的中英双语启发式自动绑定模块（`@openrig/importers/auto-rig`：`inferSemanticRole`、`suggestAutoRigOps`）。
+- **CLI、Studio Server、MCP Server 与 Agent Skill**：
+  - `openrig` CLI 提供 10 个子命令：`demo`（支持 `--raw` / `--auto-rig`）、`import`（支持 `--auto-rig`）、`inspect`、`validate`、`migrate`、`apply`、`bake`、`snapshot`、`export`、`studio`。
+  - `openrig studio` 提供本地 HTTP API（`GET/PUT /api/project`、`GET /api/validate`、`POST /api/apply`、`POST /api/import-bundle`、`POST /api/export`）与 WebSocket `/ws` 实时热同步。
+  - `@openrig/mcp` 暴露 10 个正交 MCP 工具（v0.2 新增 `rig_auto_setup`、`rig_synthesize_corners`，并扩展 `scene_inspect` 完整节点/关键形/物理/接缝/预设详情）及标准 SOP `skills/openrig-artist/SKILL.md`。
+- **可视化工作台 (`@openrig/editor`)**：React + Vite + Tailwind + Zustand，支持独立浏览器模式（一键加载 13 层「示例立绘」、导入 PSD/PNG/`rig.json`、一键「智能绑定」）与 `openrig studio` 实时同步模式；提供连续拖拽合并的事务级撤销/重做与可撤销 `Bake`、实时工程校验诊断浮窗与点击定位、画布点选图层、`RotationDeformer` 旋转环拖拽、上下文感知 `WarpDeformer` 控制点拖拽（默认姿态改控制点，摆姿下自动记录统一轴向的 `warp_deltas` 关键形）、轮廓优化网格重生成、关键形记录与 2D 四角合成、接缝自动缝合及动态 `PoseStrip` 预设增删。
 
 ## 快速开始
 
 ```bash
 pnpm install
-pnpm -r build
-pnpm -r test
 
-# 生成内置 12 层演示工程并启动实时可视化编辑器
+# 全仓类型检查与构建（在沙箱环境下 pnpm 无法读取全局配置时，也可直接用 node 脚本）
+pnpm typecheck   # 或: node ./scripts/workspace-run.mjs typecheck
+pnpm build       # 或: node ./scripts/workspace-run.mjs build
+pnpm test        # 或: node ./node_modules/vitest/vitest.mjs run
+
+# 生成内置 13 层演示工程并启动实时可视化编辑器
 pnpm --filter @openrig/cli exec openrig demo ./tmp-demo
 pnpm --filter @openrig/cli exec openrig studio ./tmp-demo
+
+# 导入分层 PSD / PNG 文件夹并执行启发式自动绑定与校验
+pnpm --filter @openrig/cli exec openrig import ./character.psd -o ./my-rig --auto-rig
+pnpm --filter @openrig/cli exec openrig validate ./my-rig
+
+# 将 v0.1 工程迁移至 v0.2
+pnpm --filter @openrig/cli exec openrig migrate ./legacy-rig
 
 # 无头渲染 6 姿态对比图（复用本机 Chrome/Edge）
 pnpm --filter @openrig/cli exec openrig snapshot ./tmp-demo -o ./tmp-demo/contact_sheet.png
 
-# 导出独立可交互 HTML 播放器
+# 导出独立可交互 HTML 播放器（OBS 透明背景请加 ?transparent=1）
 pnpm --filter @openrig/cli exec openrig export ./tmp-demo -o ./tmp-demo-player
 ```
 

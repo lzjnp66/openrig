@@ -1,7 +1,7 @@
 {
   "name": "@openrig/modifiers",
-  "version": "0.1.0",
-  "description": "Pluggable Smart Modifiers (Breath, Blink, Hair Sway, Head Parallax) with compile/bake parity",
+  "version": "0.2.0",
+  "description": "Pluggable Smart Modifiers (Breath, Blink, Hair Sway, Head Parallax, Lip Sync) with compile/bake parity",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

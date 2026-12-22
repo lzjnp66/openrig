@@ -1,6 +1,6 @@
 {
   "name": "@openrig/spec",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "OpenRig unified IR schema, atomic SceneOp transactions, and static diagnostics",
   "type": "module",
   "main": "./dist/index.js",

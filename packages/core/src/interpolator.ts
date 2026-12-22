@@ -1,4 +1,11 @@
-import { KeyformBinding, KeyformProperty, KeyformValue, Vec2 } from "@openrig/spec";
+import {
+  KeyformBinding,
+  KeyformProperty,
+  KeyformValue,
+  OpenRigProject,
+  SceneOp,
+  Vec2,
+} from "@openrig/spec";
 
 export type EvaluatedPropertyMap = Map<
   string,
@@ -64,6 +71,30 @@ function findBracketingKeys(sorted: number[], target: number): [number, number, 
   return [last, last, 0];
 }
 
+function selectAxisBindings(
+  bindings: KeyformBinding[],
+  axis: string,
+  targetCoord: number,
+): KeyformBinding[] {
+  const exact = bindings.filter((b) => b.coords[axis] === targetCoord);
+  if (exact.length > 0) return exact;
+
+  // Sparse/incomplete grid fallback: pick bindings matching the closest available coordinate on this axis
+  let bestCoord: number | undefined;
+  let bestDist = Infinity;
+  for (const b of bindings) {
+    const coord = b.coords[axis];
+    if (coord === undefined) continue;
+    const dist = Math.abs(coord - targetCoord);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestCoord = coord;
+    }
+  }
+  if (bestCoord === undefined) return bindings;
+  return bindings.filter((b) => b.coords[axis] === bestCoord);
+}
+
 function interpolateRecursive(
   bindings: KeyformBinding[],
   axes: string[],
@@ -90,18 +121,18 @@ function interpolateRecursive(
   const current = paramValues[axis] ?? 0;
   const [lo, hi, t] = findBracketingKeys(sorted, current);
 
-  const loBindings = bindings.filter((b) => (b.coords[axis] ?? lo) === lo);
+  const loBindings = selectAxisBindings(bindings, axis, lo);
   const valLo = interpolateRecursive(
-    loBindings.length > 0 ? loBindings : bindings,
+    loBindings,
     axes,
     axisIndex + 1,
     paramValues,
   );
   if (lo === hi || t === 0) return valLo;
 
-  const hiBindings = bindings.filter((b) => (b.coords[axis] ?? hi) === hi);
+  const hiBindings = selectAxisBindings(bindings, axis, hi);
   const valHi = interpolateRecursive(
-    hiBindings.length > 0 ? hiBindings : bindings,
+    hiBindings,
     axes,
     axisIndex + 1,
     paramValues,
@@ -175,4 +206,200 @@ export function evaluateKeyforms(
   }
 
   return result;
+}
+
+export interface CornerSynthesisOptions {
+  targetId: string;
+  property: KeyformProperty;
+  paramX: string;
+  paramY: string;
+  centerX?: number;
+  centerY?: number;
+}
+
+function defaultIdentityForProperty(
+  property: KeyformProperty,
+  sample?: KeyformValue,
+): KeyformValue {
+  if (property === "rotation") return 0;
+  if (property === "opacity") return 1;
+  if (property === "position") return [0, 0];
+  if (property === "scale") return [1, 1];
+  if (property === "warp_deltas") {
+    const len = Array.isArray(sample) ? sample.length : 0;
+    const out: Vec2[] = [];
+    for (let i = 0; i < len; i++) out.push([0, 0]);
+    return out;
+  }
+  return 0;
+}
+
+function synthesizeCornerValue(
+  property: KeyformProperty,
+  vc: KeyformValue,
+  vx: KeyformValue,
+  vy: KeyformValue,
+): KeyformValue {
+  if (property === "rotation") {
+    const c = typeof vc === "number" ? vc : 0;
+    const x = typeof vx === "number" ? vx : c;
+    const y = typeof vy === "number" ? vy : c;
+    return c + (x - c) + (y - c);
+  }
+  if (property === "opacity") {
+    const c = typeof vc === "number" ? vc : 1;
+    const x = typeof vx === "number" ? vx : c;
+    const y = typeof vy === "number" ? vy : c;
+    if (Math.abs(c) < 1e-8) return x * y;
+    return c * (x / c) * (y / c);
+  }
+  if (property === "position") {
+    const c: Vec2 = isVec2(vc) ? vc : [0, 0];
+    const x: Vec2 = isVec2(vx) ? vx : c;
+    const y: Vec2 = isVec2(vy) ? vy : c;
+    return [c[0] + (x[0] - c[0]) + (y[0] - c[0]), c[1] + (x[1] - c[1]) + (y[1] - c[1])];
+  }
+  if (property === "scale") {
+    const c: Vec2 = isVec2(vc) ? vc : [1, 1];
+    const x: Vec2 = isVec2(vx) ? vx : c;
+    const y: Vec2 = isVec2(vy) ? vy : c;
+    const sx = Math.abs(c[0]) < 1e-8 ? x[0] * y[0] : c[0] * (x[0] / c[0]) * (y[0] / c[0]);
+    const sy = Math.abs(c[1]) < 1e-8 ? x[1] * y[1] : c[1] * (x[1] / c[1]) * (y[1] / c[1]);
+    return [sx, sy];
+  }
+  if (property === "warp_deltas") {
+    const arrC = Array.isArray(vc) ? (vc as Vec2[]) : [];
+    const arrX = Array.isArray(vx) ? (vx as Vec2[]) : arrC;
+    const arrY = Array.isArray(vy) ? (vy as Vec2[]) : arrC;
+    const len = Math.max(arrC.length, arrX.length, arrY.length);
+    const out: Vec2[] = new Array(len);
+    for (let i = 0; i < len; i++) {
+      const c = arrC[i] ?? [0, 0];
+      const x = arrX[i] ?? c;
+      const y = arrY[i] ?? c;
+      out[i] = [c[0] + (x[0] - c[0]) + (y[0] - c[0]), c[1] + (x[1] - c[1]) + (y[1] - c[1])];
+    }
+    return out;
+  }
+  return cloneValue(vc);
+}
+
+/**
+ * Builds reversible SceneOp[] to fold 1D axis keyforms on (paramX, paramY) into a
+ * complete 2D Cartesian keyform table, synthesizing missing diagonal corners while
+ * preserving explicitly authored 2D corners and removing folded pure-1D bindings.
+ */
+export function buildCornerSynthesisOps(
+  project: OpenRigProject,
+  options: CornerSynthesisOptions,
+): SceneOp[] {
+  const { targetId, property, paramX, paramY } = options;
+  if (!paramX || !paramY || paramX === paramY) return [];
+
+  const cx = options.centerX ?? 0;
+  const cy = options.centerY ?? 0;
+
+  const pure1D: KeyformBinding[] = [];
+  const explicit2D: KeyformBinding[] = [];
+  let sampleVal: KeyformValue | undefined;
+
+  for (const kf of project.keyforms) {
+    if (kf.targetId !== targetId || kf.property !== property) continue;
+    const keys = Object.keys(kf.coords);
+    if (keys.length === 0) continue;
+    if (!keys.every((k) => k === paramX || k === paramY)) continue;
+
+    if (sampleVal === undefined) sampleVal = kf.value;
+    if (keys.length === 1) {
+      pure1D.push(kf);
+    } else {
+      explicit2D.push(kf);
+    }
+  }
+
+  if (pure1D.length === 0 && explicit2D.length === 0) {
+    return [];
+  }
+
+  const normNum = (n: number): number => (Object.is(n, -0) ? 0 : n);
+  const normCx = normNum(cx);
+  const normCy = normNum(cy);
+
+  const xSet = new Set<number>([normCx]);
+  const ySet = new Set<number>([normCy]);
+  const gridMap = new Map<string, KeyformValue>();
+  const explicitKeys = new Set<string>();
+
+  for (const kf of pure1D) {
+    if (paramX in kf.coords) {
+      const x = normNum(kf.coords[paramX]);
+      xSet.add(x);
+      gridMap.set(`${x}\0${normCy}`, cloneValue(kf.value));
+    } else if (paramY in kf.coords) {
+      const y = normNum(kf.coords[paramY]);
+      ySet.add(y);
+      gridMap.set(`${normCx}\0${y}`, cloneValue(kf.value));
+    }
+  }
+
+  for (const kf of explicit2D) {
+    const x = normNum(kf.coords[paramX]);
+    const y = normNum(kf.coords[paramY]);
+    xSet.add(x);
+    ySet.add(y);
+    const key = `${x}\0${y}`;
+    gridMap.set(key, cloneValue(kf.value));
+    explicitKeys.add(key);
+  }
+
+  // Also ensure warp_deltas identity matches warp deformer control point count if needed
+  if (property === "warp_deltas" && sampleVal === undefined) {
+    const node = project.nodes.find((n) => n.id === targetId);
+    if (node && node.type === "warp_deformer") {
+      sampleVal = node.controlPoints.map((): Vec2 => [0, 0]);
+    }
+  }
+
+  const vc =
+    gridMap.get(`${normCx}\0${normCy}`) ?? defaultIdentityForProperty(property, sampleVal);
+
+  const xs = Array.from(xSet).sort((a, b) => a - b);
+  const ys = Array.from(ySet).sort((a, b) => a - b);
+
+  const ops: SceneOp[] = [];
+  for (const kf of pure1D) {
+    ops.push({ op: "remove_keyform", keyformId: kf.id });
+  }
+
+  for (const x of xs) {
+    for (const y of ys) {
+      const key = `${x}\0${y}`;
+      if (explicitKeys.has(key)) continue;
+
+      const existing = gridMap.get(key);
+      let value: KeyformValue;
+      if (existing !== undefined) {
+        value = cloneValue(existing);
+      } else if (x === normCx && y === normCy) {
+        value = cloneValue(vc);
+      } else {
+        const vx = gridMap.get(`${x}\0${normCy}`) ?? vc;
+        const vy = gridMap.get(`${normCx}\0${y}`) ?? vc;
+        value = synthesizeCornerValue(property, vc, vx, vy);
+      }
+
+      ops.push({
+        op: "set_keyform",
+        keyform: {
+          id: `synth_${targetId}_${property}_${paramX}_${x}_${paramY}_${y}`,
+          targetId,
+          property,
+          coords: { [paramX]: x, [paramY]: y },
+          value,
+        },
+      });
+    }
+  }
+
+  return ops;
 }

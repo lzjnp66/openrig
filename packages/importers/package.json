@@ -1,6 +1,6 @@
 {
   "name": "@openrig/importers",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Pure JS PSD and PNG folder importers plus Agent labeled overview generator",
   "type": "module",
   "main": "./dist/index.js",
@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./auto-rig": {
+      "types": "./dist/auto-rig.d.ts",
+      "default": "./dist/auto-rig.js"
     }
   },
   "files": [

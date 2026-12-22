@@ -1,6 +1,6 @@
 {
   "name": "@openrig/editor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "OpenRig beginner-friendly & extensible WebGL2 studio workbench",
   "type": "module",
   "private": true,
@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@openrig/core": "workspace:*",
+    "@openrig/importers": "workspace:*",
     "@openrig/modifiers": "workspace:*",
     "@openrig/renderer-webgl": "workspace:*",
     "@openrig/spec": "workspace:*",

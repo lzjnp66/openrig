@@ -3,14 +3,29 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OpenRigProject } from "@openrig/spec";
 
+export function escapeEmbeddedJson(value: unknown): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 export function exportStandalonePlayer(
   projectDir: string,
   outputDir: string,
 ): { outputDir: string; files: string[] } {
   const __dirname = dirname(fileURLToPath(import.meta.url));
-  const bundlePath = resolve(__dirname, "./browser-bundle.js");
+  const localBundle = resolve(__dirname, "./browser-bundle.js");
+  const distBundle = resolve(__dirname, "../dist/browser-bundle.js");
+  const bundlePath = existsSync(localBundle) ? localBundle : distBundle;
   if (!existsSync(bundlePath)) {
-    throw new Error(`Missing browser bundle at ${bundlePath}. Run build first.`);
+    throw new Error(`Missing browser bundle at ${localBundle}. Run build first.`);
   }
 
   const rigPath = resolve(projectDir, "rig.json");
@@ -33,12 +48,20 @@ export function exportStandalonePlayer(
     assetEntries[id] = `./${def.path}`;
   }
 
+  const presetNames = Object.keys(project.presets ?? {});
+  const presetPillsHtml = presetNames
+    .map(
+      (name) =>
+        `<button type="button" class="preset-pill" data-preset="${escapeHtml(name)}">${escapeHtml(name)}</button>`,
+    )
+    .join("\n      ");
+
   const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${project.meta.name} — OpenRig Player</title>
+  <title>${escapeHtml(project.meta.name)} — OpenRig Player</title>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -60,14 +83,23 @@ export function exportStandalonePlayer(
       position: fixed;
       right: 16px;
       bottom: 16px;
+      max-width: calc(100vw - 32px);
       display: flex;
+      flex-wrap: wrap;
       gap: 8px;
       align-items: center;
-      background: rgba(28, 31, 36, 0.85);
+      background: rgba(28, 31, 36, 0.88);
       border: 1px solid #2e333d;
-      padding: 6px 10px;
-      border-radius: 6px;
+      padding: 8px 10px;
+      border-radius: 8px;
       font-size: 12px;
+      backdrop-filter: blur(8px);
+    }
+    .hud-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
     }
     body.transparent #hud { display: none; }
     button {
@@ -77,15 +109,27 @@ export function exportStandalonePlayer(
       border-radius: 4px;
       padding: 4px 10px;
       cursor: pointer;
+      font-size: 12px;
     }
     button:hover { border-color: #38bdf8; }
+    button.preset-pill.active {
+      border-color: #38bdf8;
+      background: #1e3a5f;
+      color: #e0f2fe;
+    }
   </style>
 </head>
 <body>
   <canvas id="stage"></canvas>
   <div id="hud">
-    <span id="status">视线跟随已开启</span>
-    <button id="toggle">暂停跟随</button>
+    <div id="preset-pills" class="hud-group">
+      ${presetPillsHtml}
+    </div>
+    <div class="hud-group">
+      <span id="status">视线跟随已开启</span>
+      <button id="toggle" type="button">待机/跟随：开启</button>
+      <button id="reset-pose" type="button">重置姿态</button>
+    </div>
   </div>
   <script src="./player.js"></script>
   <script>
@@ -105,7 +149,8 @@ export function exportStandalonePlayer(
 
       const rigResp = await fetch("./rig.json");
       const project = await rigResp.json();
-      const assetUrls = ${JSON.stringify(assetEntries)};
+      const assetUrls = ${escapeEmbeddedJson(assetEntries)};
+      const initialPresetKeys = ${escapeEmbeddedJson(presetNames)};
 
       const player = await window.OpenRigPlayer.createEmbeddedPlayer(canvas, {
         project,
@@ -114,16 +159,49 @@ export function exportStandalonePlayer(
       });
 
       const statusEl = document.getElementById("status");
-      const btn = document.getElementById("toggle");
+      const toggleBtn = document.getElementById("toggle");
+      const resetBtn = document.getElementById("reset-pose");
+      const pillsContainer = document.getElementById("preset-pills");
       let tracking = true;
+      let activePreset = null;
+
       const loop = player.startLiveLoop({
         transparent,
         onStatus: (text) => { statusEl.textContent = text; },
       });
-      btn.addEventListener("click", () => {
+
+      const renderPresetPills = () => {
+        const keys = Object.keys(project.presets || {});
+        const names = keys.length > 0 ? keys : initialPresetKeys;
+        pillsContainer.textContent = "";
+        for (const name of names) {
+          const pill = document.createElement("button");
+          pill.type = "button";
+          pill.className = "preset-pill" + (activePreset === name ? " active" : "");
+          pill.dataset.preset = name;
+          pill.textContent = name;
+          pill.addEventListener("click", () => {
+            activePreset = name;
+            loop.setPose((project.presets && project.presets[name]) || {});
+            statusEl.textContent = "姿态：" + name;
+            renderPresetPills();
+          });
+          pillsContainer.appendChild(pill);
+        }
+      };
+      renderPresetPills();
+
+      toggleBtn.addEventListener("click", () => {
         tracking = !tracking;
         loop.setTracking(tracking);
-        btn.textContent = tracking ? "暂停跟随" : "开启跟随";
+        toggleBtn.textContent = tracking ? "待机/跟随：开启" : "待机/跟随：待机";
+      });
+
+      resetBtn.addEventListener("click", () => {
+        activePreset = null;
+        loop.setPose(null);
+        statusEl.textContent = tracking ? "视线跟随已开启" : "已重置姿态";
+        renderPresetPills();
       });
     })();
   </script>

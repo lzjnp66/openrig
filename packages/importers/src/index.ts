@@ -1,3 +1,4 @@
 export * from "./atlas-labeler.js";
+export * from "./auto-rig.js";
 export * from "./psd.js";
 export * from "./png-folder.js";

@@ -3,6 +3,7 @@ import { blinkModifierPlugin } from "./blink.js";
 import { breathModifierPlugin } from "./breath.js";
 import { hairSwayModifierPlugin } from "./hair_sway.js";
 import { headParallaxModifierPlugin } from "./head_parallax.js";
+import { lipSyncModifierPlugin } from "./lip_sync.js";
 import { ModifierPlugin } from "./types.js";
 
 const pluginList: ModifierPlugin<any>[] = [
@@ -10,6 +11,7 @@ const pluginList: ModifierPlugin<any>[] = [
   blinkModifierPlugin,
   hairSwayModifierPlugin,
   headParallaxModifierPlugin,
+  lipSyncModifierPlugin,
 ];
 
 const pluginMap = new Map<SmartModifier["type"], ModifierPlugin<any>>(
@@ -32,6 +34,9 @@ export function bakeModifier(project: OpenRigProject, modifierId: string): OpenR
   const mod = project.modifiers.find((m) => m.id === modifierId);
   if (!mod) {
     throw new Error(`Modifier not found: ${modifierId}`);
+  }
+  if (!mod.enabled) {
+    throw new Error(`Cannot bake disabled modifier: ${modifierId}`);
   }
   const plugin = pluginMap.get(mod.type);
   if (!plugin) {

@@ -1,6 +1,6 @@
 {
   "name": "@openrig/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "OpenRig CLI and local live-reload studio server",
   "type": "module",
   "bin": {

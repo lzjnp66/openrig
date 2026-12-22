@@ -71,4 +71,6 @@ export class GridMeshGenerator implements MeshGenerator {
   }
 }
 
+export * from "./contour-mesh.js";
+
 export const defaultMeshGenerator = new GridMeshGenerator();

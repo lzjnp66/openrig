@@ -17,12 +17,18 @@ initializeCanvas(
     }) as unknown as ImageData,
 );
 import {
+  applyOperations,
   BlendMode,
   OpenRigProject,
   SCHEMA_VERSION,
   SceneNode,
 } from "@openrig/spec";
 import { generateLabeledOverview, OverviewLayerItem } from "./atlas-labeler.js";
+import { suggestAutoRigOps } from "./auto-rig.js";
+
+export interface PsdImportOptions {
+  autoRig?: boolean;
+}
 
 export interface ImportResult {
   projectDir: string;
@@ -91,13 +97,29 @@ function imageDataToTrimmedPng(
   return { png, offX: minX, offY: minY, width: w, height: h };
 }
 
-function collectLeafLayers(layers: Layer[] | undefined, out: Layer[] = []): Layer[] {
+interface CollectedLeafLayer {
+  layer: Layer;
+  effectiveHidden: boolean;
+  effectiveOpacity: number;
+}
+
+function collectLeafLayers(
+  layers: Layer[] | undefined,
+  out: CollectedLeafLayer[] = [],
+  parentHidden = false,
+  parentOpacity = 1,
+): CollectedLeafLayer[] {
   if (!layers) return out;
   for (const layer of layers) {
+    const effectiveHidden = parentHidden || Boolean(layer.hidden);
+    const layerOpacity =
+      typeof layer.opacity === "number" ? Math.max(0, Math.min(1, layer.opacity)) : 1;
+    const effectiveOpacity = Math.max(0, Math.min(1, parentOpacity * layerOpacity));
+
     if (layer.children && layer.children.length > 0) {
-      collectLeafLayers(layer.children, out);
+      collectLeafLayers(layer.children, out, effectiveHidden, effectiveOpacity);
     } else if (layer.imageData) {
-      out.push(layer);
+      out.push({ layer, effectiveHidden, effectiveOpacity });
     }
   }
   return out;
@@ -106,6 +128,7 @@ function collectLeafLayers(layers: Layer[] | undefined, out: Layer[] = []): Laye
 export function importPsdToProject(
   psdPath: string,
   outputDir: string,
+  options?: PsdImportOptions,
 ): ImportResult {
   const buf = readFileSync(resolve(psdPath));
   const psd = readPsd(buf, { useImageData: true, skipCompositeImageData: true });
@@ -124,7 +147,7 @@ export function importPsdToProject(
   let lastBaseNodeId: string | null = null;
   let index = 1;
 
-  for (const layer of leafLayers) {
+  for (const { layer, effectiveHidden, effectiveOpacity } of leafLayers) {
     if (!layer.imageData) continue;
     const trimmed = imageDataToTrimmedPng(layer.imageData as unknown as {
       width: number;
@@ -161,8 +184,8 @@ export function importPsdToProject(
       scale: [1, 1],
       zDepth: 0,
       drawOrder: index * 10,
-      opacity: typeof layer.opacity === "number" ? Math.max(0, Math.min(1, layer.opacity)) : 1,
-      visible: !layer.hidden,
+      opacity: effectiveOpacity,
+      visible: !effectiveHidden,
       blendMode: mapBlendMode(layer.blendMode),
       ...(isClipping && lastBaseNodeId ? { clipTo: { targetIds: [lastBaseNodeId] } } : {}),
       meshSpec: { kind: "grid", cols: 4, rows: 4 },
@@ -176,7 +199,7 @@ export function importPsdToProject(
     index++;
   }
 
-  const project: OpenRigProject = {
+  let project: OpenRigProject = {
     schemaVersion: SCHEMA_VERSION,
     meta: {
       name: basename(psdPath, extname(psdPath)),
@@ -195,6 +218,7 @@ export function importPsdToProject(
     keyforms: [],
     modifiers: [],
     physics: [],
+    glue: [],
     presets: {
       default: { ParamAngleX: 0, ParamAngleY: 0, ParamBreath: 0, ParamEyeLOpen: 1, ParamEyeROpen: 1, ParamWind: 0 },
       blink: { ParamEyeLOpen: 0, ParamEyeROpen: 0 },
@@ -204,6 +228,13 @@ export function importPsdToProject(
       wind_sway: { ParamWind: 1 },
     },
   };
+
+  if (options?.autoRig) {
+    const ops = suggestAutoRigOps(project);
+    if (ops.length > 0) {
+      project = applyOperations(project, ops).project;
+    }
+  }
 
   const rigPath = resolve(absOut, "rig.json");
   writeFileSync(rigPath, JSON.stringify(project, null, 2), "utf-8");

@@ -14,7 +14,7 @@ export const headParallaxModifierPlugin: ModifierPlugin<HeadParallaxModifier> = 
 
     // Head subtle roll and lift
     const headNode = project.nodes.find((n) => n.id === mod.headNodeId);
-    if (headNode && headNode.type === "mesh") {
+    if (headNode && (headNode.type === "mesh" || headNode.type === "rotation_deformer")) {
       keyforms.push(
         {
           id: `${mod.id}_head_rot_l`,

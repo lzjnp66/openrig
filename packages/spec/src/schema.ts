@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const SCHEMA_VERSION = "0.1.0" as const;
+export const SCHEMA_VERSION = "0.2.0" as const;
 
 export const Vec2Schema = z.tuple([z.number(), z.number()]);
 export type Vec2 = z.infer<typeof Vec2Schema>;
@@ -65,6 +65,13 @@ export const MeshSpecSchema = z.discriminatedUnion("kind", [
     vertices: z.array(z.number()),
     uvs: z.array(z.number()),
     triangles: z.array(z.number().int().nonnegative()),
+    contourParams: z
+      .object({
+        density: z.number().int().min(2).max(48),
+        alphaThreshold: z.number().int().min(1).max(255),
+        paddingPx: z.number().min(0).max(32),
+      })
+      .optional(),
   }),
 ]);
 export type MeshSpec = z.infer<typeof MeshSpecSchema>;
@@ -216,13 +223,47 @@ export const HeadParallaxModifierSchema = z.object({
 });
 export type HeadParallaxModifier = z.infer<typeof HeadParallaxModifierSchema>;
 
+export const LipSyncModifierSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal("lip_sync"),
+  enabled: z.boolean().default(true),
+  mouthIds: z.array(z.string().min(1)),
+  jawIds: z.array(z.string().min(1)).default([]),
+  openScaleY: z.number().min(0.1).max(4).default(1.65),
+  openOffsetY: z.number().default(4),
+  smileScaleX: z.number().min(0.5).max(2).default(1.14),
+  smileOffsetY: z.number().default(-2.5),
+  jawDropPx: z.number().default(6),
+});
+export type LipSyncModifier = z.infer<typeof LipSyncModifierSchema>;
+
 export const SmartModifierSchema = z.discriminatedUnion("type", [
   BreathModifierSchema,
   BlinkModifierSchema,
   HairSwayModifierSchema,
   HeadParallaxModifierSchema,
+  LipSyncModifierSchema,
 ]);
 export type SmartModifier = z.infer<typeof SmartModifierSchema>;
+
+export const GlueVertexPairSchema = z.object({
+  indexA: z.number().int().nonnegative(),
+  indexB: z.number().int().nonnegative(),
+  weight: z.number().min(0).max(1).default(1),
+});
+export type GlueVertexPair = z.infer<typeof GlueVertexPairSchema>;
+
+export const GlueConstraintSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  enabled: z.boolean().default(true),
+  meshAId: z.string().min(1),
+  meshBId: z.string().min(1),
+  bias: z.number().min(0).max(1).default(0.5),
+  strength: z.number().min(0).max(1).default(1),
+  pairs: z.array(GlueVertexPairSchema),
+});
+export type GlueConstraint = z.infer<typeof GlueConstraintSchema>;
 
 export const PhysicsRigDefSchema = z.object({
   id: z.string().min(1),
@@ -239,7 +280,7 @@ export const PhysicsRigDefSchema = z.object({
 export type PhysicsRigDef = z.infer<typeof PhysicsRigDefSchema>;
 
 export const OpenRigProjectSchema = z.object({
-  schemaVersion: z.literal(SCHEMA_VERSION),
+  schemaVersion: z.enum(["0.1.0", "0.2.0"]),
   meta: z.object({
     name: z.string().min(1),
     author: z.string().optional(),
@@ -254,6 +295,7 @@ export const OpenRigProjectSchema = z.object({
   keyforms: z.array(KeyformBindingSchema),
   modifiers: z.array(SmartModifierSchema),
   physics: z.array(PhysicsRigDefSchema),
+  glue: z.array(GlueConstraintSchema).optional(),
   presets: z.record(z.string().min(1), z.record(z.string().min(1), z.number())),
 });
 export type OpenRigProject = z.infer<typeof OpenRigProjectSchema>;

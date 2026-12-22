@@ -10,6 +10,12 @@ export interface EmbeddedRigBootData {
   transparent?: boolean;
 }
 
+export interface LiveLoopHandle {
+  setTracking(on: boolean): void;
+  setPose(overrides: Record<string, number> | null): void;
+  dispose(): void;
+}
+
 async function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -51,13 +57,14 @@ export async function createEmbeddedPlayer(
       renderer.render(frame, { clearColor });
       return frame;
     },
-    startLiveLoop(options?: { transparent?: boolean; onStatus?: (text: string) => void }) {
+    startLiveLoop(options?: { transparent?: boolean; onStatus?: (text: string) => void }): LiveLoopHandle {
       const transparent = options?.transparent ?? false;
       let targetX = 0;
       let targetY = 0;
       let curX = 0;
       let curY = 0;
       let tracking = true;
+      let activeOverrides: Record<string, number> | null = null;
       let rafId = 0;
       let lastTs = performance.now();
 
@@ -75,7 +82,12 @@ export async function createEmbeddedPlayer(
         lastTs = now;
         curX += (targetX - curX) * Math.min(1, dt * 8);
         curY += (targetY - curY) * Math.min(1, dt * 8);
-        const frame = runtime.step(dt, { ParamAngleX: curX, ParamAngleY: curY }, true);
+        const stepOverrides: Record<string, number> = {
+          ParamAngleX: curX,
+          ParamAngleY: curY,
+          ...(activeOverrides ?? {}),
+        };
+        const frame = runtime.step(dt, stepOverrides, true);
         renderer.render(frame, {
           clearColor: transparent ? [0, 0, 0, 0] : [0.08, 0.09, 0.11, 1],
         });
@@ -91,6 +103,9 @@ export async function createEmbeddedPlayer(
             targetY = 0;
           }
           options?.onStatus?.(on ? "视线跟随已开启" : "视线跟随已暂停");
+        },
+        setPose(overrides: Record<string, number> | null) {
+          activeOverrides = overrides ? { ...overrides } : null;
         },
         dispose() {
           cancelAnimationFrame(rafId);

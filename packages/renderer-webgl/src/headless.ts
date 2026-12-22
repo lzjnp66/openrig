@@ -6,13 +6,24 @@ import { OpenRigProject } from "@openrig/spec";
 
 export interface ContactSheetOptions {
   poses?: string[];
+  poseOverrides?: Record<string, Record<string, number>>;
   outputPath: string;
   tileWidth?: number;
   tileHeight?: number;
   cols?: number;
 }
 
-const DEFAULT_POSES = [
+export interface RenderPoseFrameOptions {
+  pose?: string;
+  overrides?: Record<string, number>;
+  outputPath: string;
+  width?: number;
+  height?: number;
+  warmupFrames?: number;
+  clearColor?: [number, number, number, number];
+}
+
+export const DEFAULT_POSES = [
   "default",
   "blink",
   "look_left",
@@ -21,60 +32,208 @@ const DEFAULT_POSES = [
   "wind_sway",
 ];
 
-const BROWSER_CANDIDATES = [
-  process.env.OPENRIG_BROWSER_PATH ?? "",
+export const BROWSER_CANDIDATES = [
+  // Windows
   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
   "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
   "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-].filter(Boolean);
+  // macOS
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+  // Linux
+  "/usr/bin/google-chrome",
+  "/usr/bin/google-chrome-stable",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/usr/bin/microsoft-edge",
+  "/snap/bin/chromium",
+];
 
-export function findHostBrowserExecutable(): string {
+export function findHostBrowserExecutable(
+  existsFn: (path: string) => boolean = existsSync,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const envPath = env.OPENRIG_BROWSER_PATH?.trim();
+  if (envPath && existsFn(envPath)) return envPath;
   for (const candidate of BROWSER_CANDIDATES) {
-    if (existsSync(candidate)) return candidate;
+    if (existsFn(candidate)) return candidate;
   }
   throw new Error(
     "No host Chrome/Edge executable found. Set OPENRIG_BROWSER_PATH to a Chromium binary.",
   );
 }
 
+export function resolveContactSheetPoses(
+  options: Pick<ContactSheetOptions, "poses" | "poseOverrides">,
+): string[] {
+  if (options.poses && options.poses.length > 0) {
+    return options.poses.slice();
+  }
+  if (options.poseOverrides && Object.keys(options.poseOverrides).length > 0) {
+    return Object.keys(options.poseOverrides);
+  }
+  return DEFAULT_POSES.slice();
+}
+
+export function resolvePoseParams(
+  project: Pick<OpenRigProject, "presets">,
+  poseName: string,
+  poseOverrides?: Record<string, Record<string, number>>,
+): Record<string, number> {
+  return {
+    ...(project.presets?.[poseName] ?? {}),
+    ...(poseOverrides?.[poseName] ?? {}),
+  };
+}
+
 function getBrowserBundleSource(): string {
   const __dirname = dirname(fileURLToPath(import.meta.url));
-  const bundlePath = resolve(__dirname, "./browser-bundle.js");
+  const localBundle = resolve(__dirname, "./browser-bundle.js");
+  const distBundle = resolve(__dirname, "../dist/browser-bundle.js");
+  const bundlePath = existsSync(localBundle) ? localBundle : distBundle;
   if (!existsSync(bundlePath)) {
-    throw new Error(`Missing browser bundle at ${bundlePath}. Run build first.`);
+    throw new Error(`Missing browser bundle at ${localBundle}. Run build first.`);
   }
   return readFileSync(bundlePath, "utf-8");
 }
 
-export async function renderContactSheet(
-  projectDir: string,
-  options: ContactSheetOptions,
-): Promise<{ outputPath: string; width: number; height: number; poses: string[] }> {
+function loadProjectAndAssets(projectDir: string): {
+  project: OpenRigProject;
+  assetUrls: Record<string, string>;
+} {
   const rigPath = resolve(projectDir, "rig.json");
   const project = JSON.parse(readFileSync(rigPath, "utf-8")) as OpenRigProject;
-
-  const poses = (options.poses && options.poses.length > 0 ? options.poses : DEFAULT_POSES).slice();
-  const tileW = options.tileWidth ?? 320;
-  const tileH = options.tileHeight ?? 400;
-  const cols = options.cols ?? Math.min(3, poses.length);
-  const rows = Math.ceil(poses.length / cols);
-  const headerH = 44;
-  const sheetW = cols * tileW;
-  const sheetH = rows * (tileH + headerH);
-
   const assetUrls: Record<string, string> = {};
   for (const [assetId, asset] of Object.entries(project.assets)) {
     const abs = resolve(projectDir, asset.path);
     const b64 = readFileSync(abs).toString("base64");
     assetUrls[assetId] = `data:image/png;base64,${b64}`;
   }
+  return { project, assetUrls };
+}
+
+async function runHeadlessHtml(
+  html: string,
+  viewport: { width: number; height: number },
+  outputPath: string,
+): Promise<string> {
+  const executablePath = findHostBrowserExecutable();
+  const browser = await chromium.launch({
+    executablePath,
+    headless: true,
+    args: [
+      "--no-sandbox",
+      "--disable-dev-shm-usage",
+      "--use-gl=angle",
+      "--use-angle=swiftshader",
+      "--enable-webgl",
+      "--enable-unsafe-swiftshader",
+      "--ignore-gpu-blocklist",
+    ],
+  });
+
+  try {
+    const page = await browser.newPage({ viewport });
+    await page.setContent(html, { waitUntil: "domcontentloaded" });
+    const dataUrl = await page.evaluate(async () => {
+      return await (window as unknown as { __RUN_SNAPSHOT__: () => Promise<string> }).__RUN_SNAPSHOT__();
+    });
+    const base64 = dataUrl.replace(/^data:image\/png;base64,/, "");
+    const absOut = resolve(outputPath);
+    mkdirSync(dirname(absOut), { recursive: true });
+    writeFileSync(absOut, Buffer.from(base64, "base64"));
+    return absOut;
+  } finally {
+    await browser.close();
+  }
+}
+
+export async function renderPoseFrame(
+  projectDir: string,
+  options: RenderPoseFrameOptions,
+): Promise<{
+  outputPath: string;
+  width: number;
+  height: number;
+  pose: string;
+  params: Record<string, number>;
+}> {
+  const { project, assetUrls } = loadProjectAndAssets(projectDir);
+  const poseLabel = options.pose ?? "custom";
+  const params = {
+    ...(options.pose ? (project.presets?.[options.pose] ?? {}) : {}),
+    ...(options.overrides ?? {}),
+  };
+  const width = options.width ?? project.meta.canvas.width;
+  const height = options.height ?? project.meta.canvas.height;
+  const warmupFrames =
+    options.warmupFrames ??
+    (options.pose && (options.pose.includes("wind") || options.pose.includes("sway")) ? 45 : 0);
+  const clearColor = options.clearColor ?? [0.09, 0.1, 0.13, 1];
+
+  const bundleSrc = getBrowserBundleSource();
+  const payload = JSON.stringify({
+    project,
+    assetUrls,
+    params,
+    warmupFrames,
+    clearColor,
+  }).replace(/</g, "\\u003c");
+
+  const html = `<!doctype html>
+<html>
+<head><meta charset="utf-8" /></head>
+<body style="margin:0;background:transparent;">
+  <canvas id="gl" width="${width}" height="${height}"></canvas>
+  <script>${bundleSrc}</script>
+  <script>
+    window.__RUN_SNAPSHOT__ = async () => {
+      const cfg = ${payload};
+      const glCanvas = document.getElementById("gl");
+      const player = await window.OpenRigPlayer.createEmbeddedPlayer(glCanvas, {
+        project: cfg.project,
+        assetUrls: cfg.assetUrls,
+      });
+      player.renderPose(cfg.params, cfg.warmupFrames, cfg.clearColor);
+      player.renderer.dispose();
+      return glCanvas.toDataURL("image/png");
+    };
+  </script>
+</body>
+</html>`;
+
+  const absOut = await runHeadlessHtml(html, { width, height }, options.outputPath);
+  return { outputPath: absOut, width, height, pose: poseLabel, params };
+}
+
+export async function renderContactSheet(
+  projectDir: string,
+  options: ContactSheetOptions,
+): Promise<{ outputPath: string; width: number; height: number; poses: string[] }> {
+  const { project, assetUrls } = loadProjectAndAssets(projectDir);
+
+  const poses = resolveContactSheetPoses(options);
+  const resolvedPoses: Record<string, Record<string, number>> = {};
+  for (const poseName of poses) {
+    resolvedPoses[poseName] = resolvePoseParams(project, poseName, options.poseOverrides);
+  }
+
+  const tileW = options.tileWidth ?? 320;
+  const tileH = options.tileHeight ?? 400;
+  const cols = options.cols ?? Math.min(3, Math.max(1, poses.length));
+  const rows = Math.ceil(poses.length / cols);
+  const headerH = 44;
+  const sheetW = cols * tileW;
+  const sheetH = rows * (tileH + headerH);
 
   const bundleSrc = getBrowserBundleSource();
   const payload = JSON.stringify({
     project,
     assetUrls,
     poses,
+    resolvedPoses,
     tileW,
     tileH,
     cols,
@@ -107,7 +266,7 @@ export async function renderContactSheet(
 
       for (let i = 0; i < cfg.poses.length; i++) {
         const poseName = cfg.poses[i];
-        const preset = cfg.project.presets[poseName] || {};
+        const preset = cfg.resolvedPoses[poseName] || {};
         const warmup = poseName.includes("wind") || poseName.includes("sway") ? 45 : 0;
         const frame = player.renderPose(preset, warmup, [0.09, 0.1, 0.13, 1]);
 
@@ -144,33 +303,6 @@ export async function renderContactSheet(
 </body>
 </html>`;
 
-  const executablePath = findHostBrowserExecutable();
-  const browser = await chromium.launch({
-    executablePath,
-    headless: true,
-    args: [
-      "--no-sandbox",
-      "--disable-dev-shm-usage",
-      "--use-gl=angle",
-      "--use-angle=swiftshader",
-      "--enable-webgl",
-      "--enable-unsafe-swiftshader",
-      "--ignore-gpu-blocklist",
-    ],
-  });
-
-  try {
-    const page = await browser.newPage({ viewport: { width: sheetW, height: sheetH } });
-    await page.setContent(html, { waitUntil: "domcontentloaded" });
-    const dataUrl = await page.evaluate(async () => {
-      return await (window as unknown as { __RUN_SNAPSHOT__: () => Promise<string> }).__RUN_SNAPSHOT__();
-    });
-    const base64 = dataUrl.replace(/^data:image\/png;base64,/, "");
-    const absOut = resolve(options.outputPath);
-    mkdirSync(dirname(absOut), { recursive: true });
-    writeFileSync(absOut, Buffer.from(base64, "base64"));
-    return { outputPath: absOut, width: sheetW, height: sheetH, poses };
-  } finally {
-    await browser.close();
-  }
+  const absOut = await runHeadlessHtml(html, { width: sheetW, height: sheetH }, options.outputPath);
+  return { outputPath: absOut, width: sheetW, height: sheetH, poses };
 }

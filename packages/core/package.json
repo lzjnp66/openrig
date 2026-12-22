@@ -1,6 +1,6 @@
 {
   "name": "@openrig/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Pure TypeScript evaluation runtime for OpenRig (Mesh, N-D Keyform, Deformer tree, Physics, Demo generator)",
   "type": "module",
   "main": "./dist/index.js",
@@ -13,6 +13,10 @@
     "./demo": {
       "types": "./dist/demo-generator.d.ts",
       "default": "./dist/demo-generator.js"
+    },
+    "./demo-raw": {
+      "types": "./dist/demo-raw.d.ts",
+      "default": "./dist/demo-raw.js"
     }
   },
   "files": [

@@ -1,3 +1,4 @@
 export * from "./renderer.js";
 export * from "./headless.js";
 export * from "./exporter.js";
+export type { EmbeddedRigBootData, LiveLoopHandle } from "./browser-entry.js";

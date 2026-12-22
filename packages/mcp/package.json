@@ -1,6 +1,6 @@
 {
   "name": "@openrig/mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Stdio MCP Server exposing OpenRig's 8 Agent-native rigging tools",
   "type": "module",
   "bin": {

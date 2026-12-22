@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { EvaluatedFrame, RigRuntime } from "@openrig/core";
+import { EvaluatedFrame, EvaluatedMesh, RigRuntime } from "@openrig/core";
 import { getBuiltinModifierPlugins } from "@openrig/modifiers";
 import { WebGL2RigRenderer } from "@openrig/renderer-webgl/renderer";
 import { Vec2 } from "@openrig/spec";
@@ -15,6 +15,69 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   });
 }
 
+function pointInTriangle(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+): boolean {
+  const v0x = cx - ax;
+  const v0y = cy - ay;
+  const v1x = bx - ax;
+  const v1y = by - ay;
+  const v2x = px - ax;
+  const v2y = py - ay;
+
+  const dot00 = v0x * v0x + v0y * v0y;
+  const dot01 = v0x * v1x + v0y * v1y;
+  const dot02 = v0x * v2x + v0y * v2y;
+  const dot11 = v1x * v1x + v1y * v1y;
+  const dot12 = v1x * v2x + v1y * v2y;
+
+  const denom = dot00 * dot11 - dot01 * dot01;
+  if (Math.abs(denom) < 1e-8) return false;
+  const inv = 1 / denom;
+  const u = (dot11 * dot02 - dot01 * dot12) * inv;
+  const v = (dot00 * dot12 - dot01 * dot02) * inv;
+  return u >= -1e-4 && v >= -1e-4 && u + v <= 1 + 1e-4;
+}
+
+function hitTestMesh(mesh: EvaluatedMesh, pt: Vec2): boolean {
+  if (!mesh.visible || mesh.opacity <= 0.001) return false;
+  const { x, y, width, height } = mesh.bounds;
+  if (pt[0] < x || pt[0] > x + width || pt[1] < y || pt[1] > y + height) {
+    return false;
+  }
+  const verts = mesh.vertices;
+  const idx = mesh.indices;
+  for (let i = 0; i < idx.length; i += 3) {
+    const ia = idx[i] * 2;
+    const ib = idx[i + 1] * 2;
+    const ic = idx[i + 2] * 2;
+    if (
+      pointInTriangle(
+        pt[0],
+        pt[1],
+        verts[ia],
+        verts[ia + 1],
+        verts[ib],
+        verts[ib + 1],
+        verts[ic],
+        verts[ic + 1],
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const ROT_RING_RADIUS_CANVAS = 44;
+
 export function ViewportCanvas() {
   const containerRef = useRef<HTMLDivElement>(null);
   const glCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -23,10 +86,20 @@ export function ViewportCanvas() {
   const rendererRef = useRef<WebGL2RigRenderer | null>(null);
   const lastFrameRef = useRef<EvaluatedFrame | null>(null);
   const gazeRef = useRef({ targetX: 0, targetY: 0, curX: 0, curY: 0 });
+  const dragSeqRef = useRef(0);
   const dragRef = useRef<
     | { kind: "pan"; startX: number; startY: number; origPan: Vec2 }
-    | { kind: "pivot"; nodeId: string }
-    | { kind: "warp"; warpId: string; index: number }
+    | { kind: "pivot"; nodeId: string; txKey: string }
+    | { kind: "warp"; warpId: string; index: number; txKey: string }
+    | { kind: "rot_pos"; nodeId: string; txKey: string }
+    | {
+        kind: "rot_angle";
+        nodeId: string;
+        center: Vec2;
+        startAngleRad: number;
+        origRotationDeg: number;
+        txKey: string;
+      }
     | null
   >(null);
 
@@ -38,8 +111,11 @@ export function ViewportCanvas() {
   const assetUrls = useEditorStore((s) => s.assetUrls);
   const selectedId = useEditorStore((s) => s.selectedNodeId);
   const mode = useEditorStore((s) => s.mode);
-  const showWireframe = useEditorStore((s) => s.showWireframe);
+  const setSelectedNode = useEditorStore((s) => s.setSelectedNode);
   const commitOps = useEditorStore((s) => s.commitOps);
+  const endTransaction = useEditorStore((s) => s.endTransaction);
+  const updateWarpControlPoint = useEditorStore((s) => s.updateWarpControlPoint);
+  const loadDemoProject = useEditorStore((s) => s.loadDemoProject);
 
   const viewRef = useRef({ zoom: 1, pan: [0, 0] as Vec2 });
   viewRef.current = { zoom, pan };
@@ -56,7 +132,7 @@ export function ViewportCanvas() {
     };
   }, []);
 
-  // Sync project into RigRuntime & upload textures
+  // Sync project into RigRuntime
   useEffect(() => {
     if (!project || !rendererRef.current) return;
     if (!runtimeRef.current) {
@@ -66,9 +142,11 @@ export function ViewportCanvas() {
     }
   }, [project]);
 
+  // Synchronously clear previous GPU textures on assetUrls change, then upload guarded by cancelled
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer) return;
+    renderer.clearTextures();
     let cancelled = false;
     Promise.all(
       Object.entries(assetUrls).map(async ([id, url]) => {
@@ -84,7 +162,8 @@ export function ViewportCanvas() {
   // Keyboard shortcuts (Space for pan)
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
-      if (e.code === "Space" && (e.target as HTMLElement)?.tagName !== "INPUT") {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (e.code === "Space" && tag !== "INPUT" && tag !== "TEXTAREA") {
         setSpaceDown(true);
       }
     };
@@ -198,6 +277,42 @@ export function ViewportCanvas() {
               ctx.lineTo(p[0], p[1] + 12 * dpr);
               ctx.stroke();
             }
+
+            // Selected RotationDeformer pivot + rotation ring gizmo
+            const selRot = st.project?.nodes.find(
+              (n) => n.id === st.selectedNodeId && n.type === "rotation_deformer",
+            );
+            if (selRot && selRot.type === "rotation_deformer") {
+              const c = sx(selRot.position);
+              const rScreen = ROT_RING_RADIUS_CANVAS * effZoom;
+              ctx.strokeStyle = "rgba(245, 158, 11, 0.9)";
+              ctx.lineWidth = 1.75;
+              ctx.beginPath();
+              ctx.arc(c[0], c[1], rScreen, 0, Math.PI * 2);
+              ctx.stroke();
+
+              // Center pivot dot
+              ctx.fillStyle = "#f59e0b";
+              ctx.beginPath();
+              ctx.arc(c[0], c[1], 5 * dpr, 0, Math.PI * 2);
+              ctx.fill();
+
+              // Angle knob on ring
+              const rad = (selRot.rotation * Math.PI) / 180;
+              const kx = c[0] + Math.cos(rad) * rScreen;
+              const ky = c[1] + Math.sin(rad) * rScreen;
+              ctx.beginPath();
+              ctx.moveTo(c[0], c[1]);
+              ctx.lineTo(kx, ky);
+              ctx.stroke();
+              ctx.fillStyle = "#38bdf8";
+              ctx.strokeStyle = "#0c1117";
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.arc(kx, ky, 5 * dpr, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+            }
           }
 
           // Advanced mode WarpDeformer control cages
@@ -283,14 +398,21 @@ export function ViewportCanvas() {
     const frame = lastFrameRef.current;
     if (!pt || !frame || !project) return;
 
-    // Advanced mode: hit-test editable WarpDeformer control points
+    const nextTx = (prefix: string) => `${prefix}_${++dragSeqRef.current}`;
+
+    // 1. Advanced mode: hit-test editable WarpDeformer control points
     if (mode === "advanced" && selectedId) {
       const warp = frame.debugWarps.find((w) => w.nodeId === selectedId && !w.isVirtual);
       if (warp) {
         for (let i = 0; i < warp.controlPoints.length; i++) {
           const cp = warp.controlPoints[i];
           if (Math.hypot(pt[0] - cp[0], pt[1] - cp[1]) < 16) {
-            dragRef.current = { kind: "warp", warpId: warp.nodeId, index: i };
+            dragRef.current = {
+              kind: "warp",
+              warpId: warp.nodeId,
+              index: i,
+              txKey: nextTx("warp"),
+            };
             (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
             return;
           }
@@ -298,12 +420,57 @@ export function ViewportCanvas() {
       }
     }
 
-    // Hit-test selected layer's pivot crosshair
+    // 2. Hit-test selected RotationDeformer pivot or ring handle
+    if (selectedId) {
+      const selRot = project.nodes.find(
+        (n) => n.id === selectedId && n.type === "rotation_deformer",
+      );
+      if (selRot && selRot.type === "rotation_deformer") {
+        const dist = Math.hypot(pt[0] - selRot.position[0], pt[1] - selRot.position[1]);
+        if (dist < 16) {
+          dragRef.current = {
+            kind: "rot_pos",
+            nodeId: selRot.id,
+            txKey: nextTx("rot_pos"),
+          };
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          return;
+        }
+        if (Math.abs(dist - ROT_RING_RADIUS_CANVAS) < 14) {
+          dragRef.current = {
+            kind: "rot_angle",
+            nodeId: selRot.id,
+            center: [selRot.position[0], selRot.position[1]],
+            startAngleRad: Math.atan2(pt[1] - selRot.position[1], pt[0] - selRot.position[0]),
+            origRotationDeg: selRot.rotation,
+            txKey: nextTx("rot_angle"),
+          };
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          return;
+        }
+      }
+    }
+
+    // 3. Hit-test selected mesh pivot crosshair
     if (selectedId) {
       const selMesh = frame.meshes.find((m) => m.nodeId === selectedId);
       if (selMesh && Math.hypot(pt[0] - selMesh.pivotCanvas[0], pt[1] - selMesh.pivotCanvas[1]) < 18) {
-        dragRef.current = { kind: "pivot", nodeId: selectedId };
+        dragRef.current = {
+          kind: "pivot",
+          nodeId: selectedId,
+          txKey: nextTx("pivot"),
+        };
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        return;
+      }
+    }
+
+    // 4. Click-to-select topmost mesh under cursor (reverse drawOrder)
+    const sortedMeshes = [...frame.meshes].sort((a, b) => b.drawOrder - a.drawOrder);
+    for (const m of sortedMeshes) {
+      if (hitTestMesh(m, pt)) {
+        setSelectedNode(m.nodeId);
+        return;
       }
     }
   };
@@ -334,18 +501,42 @@ export function ViewportCanvas() {
       if (!asset) return;
       const nx = Math.max(0, Math.min(1, (pt[0] - node.position[0]) / asset.width));
       const ny = Math.max(0, Math.min(1, (pt[1] - node.position[1]) / asset.height));
-      commitOps([{ op: "set_pivot", nodeId: node.id, pivot: [Number(nx.toFixed(3)), Number(ny.toFixed(3))] }], "已更新锚点");
+      commitOps(
+        [{ op: "set_pivot", nodeId: node.id, pivot: [Number(nx.toFixed(3)), Number(ny.toFixed(3))] }],
+        "已更新锚点",
+        drag.txKey,
+      );
     } else if (drag.kind === "warp") {
-      const node = project.nodes.find((n) => n.id === drag.warpId);
-      if (!node || node.type !== "warp_deformer") return;
-      const pts = node.controlPoints.map((p) => [p[0], p[1]] as Vec2);
-      pts[drag.index] = [Number(pt[0].toFixed(1)), Number(pt[1].toFixed(1))];
-      commitOps([{ op: "upsert_node", node: { ...node, controlPoints: pts } }], "已调整变形笼控制点");
+      updateWarpControlPoint(drag.warpId, drag.index, pt, drag.txKey);
+    } else if (drag.kind === "rot_pos") {
+      commitOps(
+        [
+          {
+            op: "set_transform",
+            nodeId: drag.nodeId,
+            position: [Math.round(pt[0] * 100) / 100, Math.round(pt[1] * 100) / 100],
+          },
+        ],
+        "已移动旋转中心",
+        drag.txKey,
+      );
+    } else if (drag.kind === "rot_angle") {
+      const curAngle = Math.atan2(pt[1] - drag.center[1], pt[0] - drag.center[0]);
+      let deltaDeg = ((curAngle - drag.startAngleRad) * 180) / Math.PI;
+      if (deltaDeg > 180) deltaDeg -= 360;
+      if (deltaDeg < -180) deltaDeg += 360;
+      const nextRot = Math.round((drag.origRotationDeg + deltaDeg) * 10) / 10;
+      commitOps(
+        [{ op: "set_transform", nodeId: drag.nodeId, rotation: nextRot }],
+        "已调整旋转角度",
+        drag.txKey,
+      );
     }
   };
 
   const handlePointerUp = () => {
     dragRef.current = null;
+    endTransaction();
   };
 
   return (
@@ -361,27 +552,47 @@ export function ViewportCanvas() {
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
     >
       <canvas ref={glCanvasRef} className="absolute inset-0 h-full w-full" />
       <canvas ref={overlayRef} className="pointer-events-none absolute inset-0 h-full w-full" />
 
       {!project && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center">
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-center">
           <div className="text-base font-medium text-[#eceff4]">尚未加载工程</div>
           <div className="max-w-md text-xs text-[#8f98a8]">
-            点击左上角「导入 PSD」即可直接在浏览器里拆层预览；或运行命令行
+            点击上方「示例立绘」「导入 PSD」「导入 PNG」或「打开 rig.json」即可直接在浏览器里预览与绑定；
+            或运行命令行
             <code className="mx-1 rounded bg-[#252931] px-1.5 py-0.5 text-[#38bdf8]">
               openrig demo ./tmp-demo && openrig studio ./tmp-demo
             </code>
-            启动 13 层内置演示立绘与 Agent 实时同步工作台。
+            启动实时同步工作台。
           </div>
+          <button
+            type="button"
+            className="rounded bg-[#38bdf8] px-3 py-1.5 text-xs font-semibold text-[#0c1117] hover:bg-[#5ccbfa] cursor-pointer"
+            onClick={() => void loadDemoProject()}
+          >
+            载入示例立绘（13 图层）
+          </button>
         </div>
       )}
 
-      <div className="pointer-events-none absolute left-3 bottom-3 flex items-center gap-2 rounded bg-[#141619]/80 px-2.5 py-1 text-[11px] text-[#8f98a8] tabular-nums">
+      <div className="pointer-events-none absolute left-3 bottom-3 flex items-center gap-2 rounded bg-[#141619]/85 px-2.5 py-1 text-[11px] text-[#8f98a8] tabular-nums">
         <span>缩放 {Math.round(zoom * 100)}%</span>
-        <span>滚轮缩放 · 空格拖拽平移</span>
+        <span>滚轮缩放 · 空格拖拽平移 · 点击画布选层</span>
         {selectedId && <span className="text-[#f59e0b]">拖拽橙色准星改锚点</span>}
+        <button
+          type="button"
+          className="pointer-events-auto rounded border border-[#2e333d] bg-[#252931] px-1.5 py-0.5 text-[10px] text-[#eceff4] hover:border-[#38bdf8] cursor-pointer"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => {
+            setZoom(1);
+            setPan([0, 0]);
+          }}
+        >
+          重置视图
+        </button>
       </div>
     </div>
   );

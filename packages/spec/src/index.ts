@@ -1,4 +1,7 @@
+import { SCHEMA_VERSION } from "./schema.js";
+
 export * from "./schema.js";
+export * from "./migrate.js";
 export * from "./operations.js";
 export * from "./validate.js";
 
@@ -7,10 +10,11 @@ export * from "./validate.js";
  */
 export function getSpecSummary() {
   return {
-    schemaVersion: "0.1.0",
+    schemaVersion: SCHEMA_VERSION,
     nodeTypes: ["mesh", "rotation_deformer", "warp_deformer"],
-    modifierTypes: ["breath", "blink", "hair_sway", "head_parallax"],
+    modifierTypes: ["breath", "blink", "hair_sway", "head_parallax", "lip_sync"],
     blendModes: ["normal", "multiply", "screen", "add"],
     keyformProperties: ["position", "rotation", "scale", "opacity", "warp_deltas"],
+    supportsGlue: true,
   };
 }
