@@ -1,10 +1,18 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OpenRigProject } from "@openrig/spec";
 
+export interface ExportStandalonePlayerOptions {
+  singleFile?: boolean;
+}
+
 export function escapeEmbeddedJson(value: unknown): string {
   return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
+function escapeInlineScript(js: string): string {
+  return js.replace(/<\/(script)/gi, "<\\/$1");
 }
 
 function escapeHtml(text: string): string {
@@ -16,9 +24,33 @@ function escapeHtml(text: string): string {
     .replace(/'/g, "&#39;");
 }
 
+function mimeForAsset(assetPath: string): string {
+  switch (extname(assetPath).toLowerCase()) {
+    case ".png":
+      return "image/png";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".webp":
+      return "image/webp";
+    case ".svg":
+      return "image/svg+xml";
+    case ".gif":
+      return "image/gif";
+    default:
+      return "application/octet-stream";
+  }
+}
+
+function isWithinProject(rootDir: string, targetPath: string): boolean {
+  const rel = relative(resolve(rootDir), resolve(targetPath));
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
 export function exportStandalonePlayer(
   projectDir: string,
   outputDir: string,
+  options?: ExportStandalonePlayerOptions,
 ): { outputDir: string; files: string[] } {
   const __dirname = dirname(fileURLToPath(import.meta.url));
   const localBundle = resolve(__dirname, "./browser-bundle.js");
@@ -30,22 +62,55 @@ export function exportStandalonePlayer(
 
   const rigPath = resolve(projectDir, "rig.json");
   const project = JSON.parse(readFileSync(rigPath, "utf-8")) as OpenRigProject;
-
-  const absOut = resolve(outputDir);
-  mkdirSync(absOut, { recursive: true });
-  cpSync(rigPath, resolve(absOut, "rig.json"));
-
-  const srcAssets = resolve(projectDir, "assets");
-  if (existsSync(srcAssets)) {
-    cpSync(srcAssets, resolve(absOut, "assets"), { recursive: true });
-  }
-
   const bundleSrc = readFileSync(bundlePath, "utf-8");
-  writeFileSync(resolve(absOut, "player.js"), bundleSrc, "utf-8");
 
+  const singleFile = Boolean(options?.singleFile);
+  const absOut = resolve(outputDir);
+  let finalOutDir: string;
+  let htmlFileName: string;
+  let htmlPath: string;
   const assetEntries: Record<string, string> = {};
-  for (const [id, def] of Object.entries(project.assets)) {
-    assetEntries[id] = `./${def.path}`;
+
+  if (singleFile) {
+    if (extname(absOut).toLowerCase() === ".html") {
+      finalOutDir = dirname(absOut);
+      htmlFileName = basename(absOut);
+      htmlPath = absOut;
+    } else {
+      finalOutDir = absOut;
+      htmlFileName = "index.html";
+      htmlPath = resolve(absOut, "index.html");
+    }
+    mkdirSync(finalOutDir, { recursive: true });
+
+    for (const [id, def] of Object.entries(project.assets)) {
+      const absAsset = resolve(projectDir, def.path);
+      if (!isWithinProject(projectDir, absAsset)) {
+        throw new Error(`Asset "${id}" path escapes project directory: ${def.path}`);
+      }
+      if (!existsSync(absAsset)) {
+        throw new Error(`Missing asset "${id}" at ${absAsset}`);
+      }
+      const b64 = readFileSync(absAsset).toString("base64");
+      assetEntries[id] = `data:${mimeForAsset(def.path)};base64,${b64}`;
+    }
+  } else {
+    finalOutDir = absOut;
+    htmlFileName = "index.html";
+    htmlPath = resolve(absOut, "index.html");
+    mkdirSync(absOut, { recursive: true });
+    cpSync(rigPath, resolve(absOut, "rig.json"));
+
+    const srcAssets = resolve(projectDir, "assets");
+    if (existsSync(srcAssets)) {
+      cpSync(srcAssets, resolve(absOut, "assets"), { recursive: true });
+    }
+
+    writeFileSync(resolve(absOut, "player.js"), bundleSrc, "utf-8");
+
+    for (const [id, def] of Object.entries(project.assets)) {
+      assetEntries[id] = `./${def.path}`;
+    }
   }
 
   const presetNames = Object.keys(project.presets ?? {});
@@ -55,6 +120,14 @@ export function exportStandalonePlayer(
         `<button type="button" class="preset-pill" data-preset="${escapeHtml(name)}">${escapeHtml(name)}</button>`,
     )
     .join("\n      ");
+
+  const playerScriptTag = singleFile
+    ? `<script>${escapeInlineScript(bundleSrc)}</script>`
+    : `<script src="./player.js"></script>`;
+
+  const projectLoaderJs = singleFile
+    ? `const project = ${escapeEmbeddedJson(project)};`
+    : `const rigResp = await fetch("./rig.json");\n      const project = await rigResp.json();`;
 
   const html = `<!doctype html>
 <html lang="zh-CN">
@@ -131,7 +204,7 @@ export function exportStandalonePlayer(
       <button id="reset-pose" type="button">重置姿态</button>
     </div>
   </div>
-  <script src="./player.js"></script>
+  ${playerScriptTag}
   <script>
     (async () => {
       const params = new URLSearchParams(location.search);
@@ -147,8 +220,7 @@ export function exportStandalonePlayer(
       resize();
       window.addEventListener("resize", resize);
 
-      const rigResp = await fetch("./rig.json");
-      const project = await rigResp.json();
+      ${projectLoaderJs}
       const assetUrls = ${escapeEmbeddedJson(assetEntries)};
       const initialPresetKeys = ${escapeEmbeddedJson(presetNames)};
 
@@ -208,10 +280,17 @@ export function exportStandalonePlayer(
 </body>
 </html>
 `;
-  writeFileSync(resolve(absOut, "index.html"), html, "utf-8");
+  writeFileSync(htmlPath, html, "utf-8");
+
+  if (singleFile) {
+    return {
+      outputDir: finalOutDir,
+      files: [htmlFileName],
+    };
+  }
 
   return {
-    outputDir: absOut,
+    outputDir: finalOutDir,
     files: ["index.html", "player.js", "rig.json", "assets/"],
   };
 }

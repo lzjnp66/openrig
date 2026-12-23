@@ -58,6 +58,7 @@ describe("OpenRig v0.2 black-box CLI & cross-package acceptance", () => {
     expect(help.stdout).toContain("validate");
     expect(help.stdout).toContain("migrate");
     expect(help.stdout).toContain("--auto-rig");
+    expect(help.stdout).toContain("--single-file");
   });
 
   it("executes demo --raw --auto-rig -> apply -> bake -> validate -> export -> migrate via CLI binary", () => {
@@ -128,6 +129,15 @@ describe("OpenRig v0.2 black-box CLI & cross-package acceptance", () => {
     const rt = new RigRuntime(exportedRig, getBuiltinModifierPlugins());
     const frame = rt.step(1 / 60, { ParamMouthOpenY: 0.8, ParamWind: 0.5 }, false);
     expect(frame.meshes.length).toBe(13);
+
+    // 5b. export single-file standalone player
+    const singleHtmlPath = join(tmp, "single.html");
+    const singleExpRes = runCliBin(["export", projDir, "-o", singleHtmlPath, "--single-file"]);
+    expect(singleExpRes.status, singleExpRes.stderr).toBe(0);
+    expect(existsSync(singleHtmlPath)).toBe(true);
+    const singleHtml = readFileSync(singleHtmlPath, "utf-8");
+    expect(singleHtml).toContain("data:image/png;base64,");
+    expect(singleHtml).not.toContain('fetch("./rig.json")');
 
     // 6. migrate v0.1 -> v0.2
     const v1Dir = join(tmp, "v1");

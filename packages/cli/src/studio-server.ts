@@ -265,9 +265,11 @@ export function startStudioServer(
 
     if (pathname === "/api/export" && req.method === "POST") {
       try {
+        const reqUrl = new URL(req.url ?? "/api/export", "http://127.0.0.1");
+        const singleFile = reqUrl.searchParams.get("singleFile") === "1";
         const outDir = resolve(absProj, "dist-player");
         mkdirSync(outDir, { recursive: true });
-        const result = exportStandalonePlayer(absProj, outDir);
+        const result = exportStandalonePlayer(absProj, outDir, { singleFile });
         sendJson(res, 200, result);
       } catch (err) {
         sendJson(res, 500, { error: String(err) });

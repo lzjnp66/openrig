@@ -226,6 +226,12 @@ export async function toolRenderContactSheet(args: {
   });
 }
 
-export function toolProjectExportPlayer(args: { projectDir: string; outputDir: string }) {
-  return exportStandalonePlayer(args.projectDir, args.outputDir);
+export function toolProjectExportPlayer(args: {
+  projectDir: string;
+  outputDir: string;
+  singleFile?: boolean;
+}) {
+  return exportStandalonePlayer(args.projectDir, args.outputDir, {
+    singleFile: args.singleFile,
+  });
 }

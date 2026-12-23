@@ -43,6 +43,7 @@ pnpm --filter @openrig/cli exec openrig snapshot ./tmp-demo -o ./tmp-demo/contac
 
 # 导出独立可交互 HTML 播放器（OBS 透明背景请加 ?transparent=1）
 pnpm --filter @openrig/cli exec openrig export ./tmp-demo -o ./tmp-demo-player
+pnpm --filter @openrig/cli exec openrig export ./tmp-demo -o ./tmp-demo-player.html --single-file
 ```
 
 ## 路线图与规划

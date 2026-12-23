@@ -156,6 +156,19 @@ describe("@openrig/cli & studio-server", () => {
     const inPlaceObj = JSON.parse(readFileSync(join(v1Dir, "rig.json"), "utf-8")) as OpenRigProject;
     expect(inPlaceObj.schemaVersion).toBe("0.2.0");
     expect(inPlaceObj.glue).toEqual([]);
+
+    // Export standalone player in --single-file mode (directory and explicit .html path)
+    const singleDir = join(tmp, "single-dir");
+    expect(await runCli(["export", pngOutDir, "-o", singleDir, "--single-file"])).toBe(0);
+    expect(existsSync(join(singleDir, "index.html"))).toBe(true);
+    expect(existsSync(join(singleDir, "player.js"))).toBe(false);
+    expect(existsSync(join(singleDir, "rig.json"))).toBe(false);
+    expect(readFileSync(join(singleDir, "index.html"), "utf-8")).not.toContain('fetch("./rig.json")');
+
+    const singleFileHtml = join(tmp, "standalone.html");
+    expect(await runCli(["export", pngOutDir, "-o", singleFileHtml, "--single-file"])).toBe(0);
+    expect(existsSync(singleFileHtml)).toBe(true);
+    expect(readFileSync(singleFileHtml, "utf-8")).toContain("data:image/png;base64,");
   });
 
   it("serves studio HTTP/WS endpoints, rejects path traversal, suppresses PUT echo, and broadcasts apply/import-bundle", async () => {

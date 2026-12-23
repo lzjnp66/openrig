@@ -65,7 +65,8 @@ Commands:
   openrig bake <dir> --modifier <id>          Bake a SmartModifier into native deformers/keyforms
   openrig snapshot <dir> -o <out.png> [--poses a,b,c]
                                               Headless render multi-pose contact sheet via Chrome/Edge
-  openrig export <dir> -o <dist-dir>          Export standalone interactive HTML player
+  openrig export <dir> -o <dist-dir-or-html> [--single-file]
+                                              Export standalone interactive HTML player
   openrig studio <dir> [--port 4173]          Launch local visual editor with live WS reload`;
 }
 
@@ -241,9 +242,14 @@ export async function runCli(argv: string[]): Promise<number> {
 
     case "export": {
       const dir = pos[0] ?? ".";
-      const out = readFlag(args, "-o") ?? readFlag(args, "--out") ?? resolve(dir, "dist-player");
-      const res = exportStandalonePlayer(dir, out);
-      console.log(`Exported standalone player -> ${res.outputDir}`);
+      const singleFile = hasFlag(args, "--single-file");
+      const out =
+        readFlag(args, "-o") ??
+        readFlag(args, "--out") ??
+        resolve(dir, singleFile ? "dist-player/index.html" : "dist-player");
+      const res = exportStandalonePlayer(dir, out, { singleFile });
+      const target = singleFile ? resolve(res.outputDir, res.files[0]) : res.outputDir;
+      console.log(`Exported standalone player${singleFile ? " (single-file)" : ""} -> ${target}`);
       return 0;
     }
 

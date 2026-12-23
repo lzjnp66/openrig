@@ -100,8 +100,8 @@ server.tool(
 
 server.tool(
   "project_export_player",
-  "Export a self-contained interactive HTML/WebGL2 player folder (supports ?transparent=1 for OBS).",
-  { projectDir: z.string(), outputDir: z.string() },
+  "Export a self-contained interactive HTML/WebGL2 player folder or single-file HTML (supports ?transparent=1 for OBS).",
+  { projectDir: z.string(), outputDir: z.string(), singleFile: z.boolean().optional() },
   async (args) => ok(toolProjectExportPlayer(args)),
 );
 

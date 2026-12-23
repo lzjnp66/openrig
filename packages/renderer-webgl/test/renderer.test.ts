@@ -193,6 +193,91 @@ describe("@openrig/renderer-webgl", () => {
     });
   });
 
+  it("exports standalone player in single-file mode (directory and .html path) without external fetches", () => {
+    const projectDir = makeTempDir("openrig-sf-proj-");
+    const outDir = makeTempDir("openrig-sf-out-");
+    mkdirSync(join(projectDir, "assets", "layers"), { recursive: true });
+    writeFileSync(
+      join(projectDir, "assets", "layers", "head.png"),
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+        "base64",
+      ),
+    );
+    writeFileSync(join(projectDir, "rig.json"), JSON.stringify(makeTestProject(), null, 2), "utf-8");
+
+    const dirResult = exportStandalonePlayer(projectDir, outDir, { singleFile: true });
+    expect(dirResult.files).toEqual(["index.html"]);
+    expect(existsSync(join(outDir, "index.html"))).toBe(true);
+    expect(existsSync(join(outDir, "player.js"))).toBe(false);
+    expect(existsSync(join(outDir, "rig.json"))).toBe(false);
+    expect(existsSync(join(outDir, "assets"))).toBe(false);
+
+    const html = readFileSync(join(outDir, "index.html"), "utf-8");
+    expect(html).not.toContain('fetch("./rig.json")');
+    expect(html).not.toContain('<script src="./player.js">');
+    expect(html).toContain("data:image/png;base64,");
+    expect(html).toContain("OpenRigPlayer");
+    expect(html).toContain('id="hud"');
+    expect(html).toContain("body.transparent #hud { display: none; }");
+    expect(html).toContain('data-preset="default"');
+    expect(html).toContain('data-preset="smile"');
+    expect(html).toContain("loop.setPose(");
+
+    const customHtmlPath = join(outDir, "custom-player.html");
+    const fileResult = exportStandalonePlayer(projectDir, customHtmlPath, { singleFile: true });
+    expect(fileResult.outputDir).toBe(outDir);
+    expect(fileResult.files).toEqual(["custom-player.html"]);
+    expect(existsSync(customHtmlPath)).toBe(true);
+  });
+
+  it("escapes embedded payloads and script closing tags in single-file mode", () => {
+    const projectDir = makeTempDir("openrig-sf-xss-proj-");
+    const outDir = makeTempDir("openrig-sf-xss-out-");
+    mkdirSync(join(projectDir, "assets", "layers"), { recursive: true });
+    writeFileSync(
+      join(projectDir, "assets", "layers", "head.png"),
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+        "base64",
+      ),
+    );
+    const project = makeTestProject({
+      meta: { name: "</script><script>alert(1)</script>", canvas: { width: 512, height: 512 } },
+      presets: {
+        "</script><img src=x>": { ParamAngleX: 15 },
+      },
+    });
+    writeFileSync(join(projectDir, "rig.json"), JSON.stringify(project), "utf-8");
+
+    exportStandalonePlayer(projectDir, outDir, { singleFile: true });
+    const html = readFileSync(join(outDir, "index.html"), "utf-8");
+    expect(html).toContain("\\u003c/script>\\u003cscript>alert(1)\\u003c/script>");
+    expect(html).toContain("\\u003c/script>\\u003cimg src=x>");
+    expect(html).toContain("<title>&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt; — OpenRig Player</title>");
+    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).not.toContain("<img src=x>");
+  });
+
+  it("rejects missing or escaping asset paths in single-file mode", () => {
+    const projectDir = makeTempDir("openrig-sf-err-proj-");
+    const outDir = makeTempDir("openrig-sf-err-out-");
+
+    const missingProject = makeTestProject();
+    writeFileSync(join(projectDir, "rig.json"), JSON.stringify(missingProject), "utf-8");
+    expect(() => exportStandalonePlayer(projectDir, outDir, { singleFile: true })).toThrow(/Missing asset/);
+
+    const escapeProject = makeTestProject({
+      assets: {
+        head: { path: "../outside.png", width: 64, height: 64 },
+      },
+    });
+    writeFileSync(join(projectDir, "rig.json"), JSON.stringify(escapeProject), "utf-8");
+    expect(() => exportStandalonePlayer(projectDir, outDir, { singleFile: true })).toThrow(
+      /escapes project directory/,
+    );
+  });
+
   it("exports renderPoseFrame helper", () => {
     expect(typeof renderPoseFrame).toBe("function");
   });
