@@ -45,6 +45,15 @@ pnpm --filter @openrig/cli exec openrig snapshot ./tmp-demo -o ./tmp-demo/contac
 pnpm --filter @openrig/cli exec openrig export ./tmp-demo -o ./tmp-demo-player
 ```
 
+## 路线图与规划
+
+当前基线为 `v0.2.0`（**Next Up: M0**），轻量状态看板见 [PLAN.md](PLAN.md)，完整路线图与技术规格见 [docs/roadmap.md](docs/roadmap.md)：
+
+- **M0 → M1**：清理 `@openrig/importers` 工作区链接、补齐 `--single-file` 离线导出与 `vite` 子路径 `base`（M0）；解耦 `ParameterDriver` 并接入浏览器懒加载面捕/音频驱动（M1）。
+- **M2**：修复 PSD 组内剪贴作用域、补全 `ParamAngleZ` / `ParamMouth*` / `ParamEyeBall*` 默认参数并增强自动绑定。
+- **M3/M4**：扩展 `vertex_deltas` / `drawOrder` 关键形、3D+ 合成与非线性插值曲线（M3）；增加染色 Shader 与纹理图集打包合批（M4）。
+- **M5/M6**：强化 Studio 曲线/网格精修与 MCP/Skill 闭环（M5）；落地单图 AI 分割插件、`@openrig/player` 嵌入式 SDK 及原生 Unity/Godot/Rust 运行时对齐（M6）。
+
 ## 开源许可
 
 本项目采用 [Apache-2.0](LICENSE) 许可协议。

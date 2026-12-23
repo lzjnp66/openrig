@@ -37,6 +37,9 @@ Each frame in `RigRuntime.step(dt, overrides, autoAnimate)` executes determinist
 | Glue seam constraints | **Shipped (v0.2)** | `GlueConstraint` in `@openrig/spec` + solver pass & `createAutoGluePairs` in `RigRuntime` (`@openrig/core`) |
 | Lip-sync semantic modifier | **Shipped (v0.2)** | `LipSyncModifier` in `@openrig/spec` & `lipSyncModifierPlugin` in `@openrig/modifiers` |
 | Heuristic bilingual auto-rigging | **Shipped (v0.2)** | `inferSemanticRole` & `suggestAutoRigOps` in `@openrig/importers/auto-rig` + `rig_auto_setup` / `--auto-rig` |
-| Single-image / AI auto-segmentation | Future Slot | Add segmentation plugin inside `@openrig/importers` |
-| 3D+ corner synthesis / non-linear keyform curves | Future Slot | Extend `@openrig/core` interpolator & `@openrig/spec` |
-| Native Unity / Godot / Rust runtimes | Future Slot | Implement against `@openrig/spec` v0.2 + golden contact-sheet parity tests |
+| Real-time `ParameterDriver` & browser-lazy tracking | Future Slot (M1) | `ParameterDriver` decoupling (`@openrig/core` zero-DOM/zero-ML) & browser-lazy MediaPipe FaceLandmarker/audio tracking ([docs/roadmap.md](docs/roadmap.md)) |
+| Group-scoped PSD clipping & extended default parameters | Future Slot (M2) | Group-scoped clipping in `packages/importers/src/psd.ts` & seeded `ParamAngleZ`, `ParamMouth*`, `ParamEyeBall*` defaults ([docs/roadmap.md](docs/roadmap.md)) |
+| `vertex_deltas` / `drawOrder`, 3D+ synthesis & non-linear curves | Future Slot (M3) | `vertex_deltas` / `drawOrder` keyforms (`@openrig/spec` + `migrateProject`), 3D+ corner synthesis & non-linear keyform curves in `@openrig/core` ([docs/roadmap.md](docs/roadmap.md)) |
+| Tint shaders & texture atlas packing | Future Slot (M4) | `u_multiplyColor` / `u_screenColor` tint shaders & texture atlas packing in `@openrig/renderer-webgl` ([docs/roadmap.md](docs/roadmap.md)) |
+| Studio curve/mesh editing & Agent closed-loop refinement | Future Slot (M5) | Studio curve/mesh editing (`@openrig/editor`) & `@openrig/mcp` / `skills/openrig-artist/SKILL.md` closed-loop refinement ([docs/roadmap.md](docs/roadmap.md)) |
+| Single-image AI segmentation, `@openrig/player` & native runtimes | Future Slot (M6) | Single-image AI segmentation plugin (`@openrig/importers`), `@openrig/player` lightweight embedded npm SDK, and native Unity / Godot / Rust runtimes + golden contact-sheet parity tests ([docs/roadmap.md](docs/roadmap.md)) |
