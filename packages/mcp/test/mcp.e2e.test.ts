@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { SCHEMA_VERSION } from "@openrig/spec";
 import {
   toolModifierBake,
   toolProjectCreateDemo,
@@ -194,7 +195,7 @@ describe("@openrig/mcp agent workflow", () => {
       expect(synth.keyformCount).toBe(9);
 
       const inspected = toolSceneInspect({ projectDir: projDir });
-      expect(inspected.schemaVersion).toBe("0.2.0");
+      expect(inspected.schemaVersion).toBe(SCHEMA_VERSION);
       expect(inspected.keyforms).toHaveLength(9);
       expect(inspected.glue).toHaveLength(1);
       expect(inspected.physics).toHaveLength(0);

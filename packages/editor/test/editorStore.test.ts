@@ -369,7 +369,7 @@ describe("@openrig/editor store v0.2", () => {
       .getState()
       .applyExternalProject(v01Project as unknown as OpenRigProject, { a: "/project/a.png" });
     const st = useEditorStore.getState();
-    expect(st.project?.schemaVersion).toBe("0.2.0");
+    expect(st.project?.schemaVersion).toBe(SCHEMA_VERSION);
     expect(st.project?.glue).toEqual([]);
     expect(st.assetUrls).toEqual({ a: "/project/a.png" });
     expect(st.validation.ok).toBe(true);

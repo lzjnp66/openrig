@@ -136,9 +136,13 @@ describe("@openrig/spec", () => {
     expect(res.errors.some((e) => e.code === "WARP_CONTROL_COUNT_MISMATCH")).toBe(true);
   });
 
-  it("exposes v0.2 spec summary and supports v0.1 backward compatibility + migration", () => {
+  it("exposes v0.3 spec summary and migrates v0.1 and v0.2 projects losslessly", () => {
     const summary = getSpecSummary();
-    expect(summary.schemaVersion).toBe("0.2.0");
+    expect(summary.schemaVersion).toBe(SCHEMA_VERSION);
+    expect(summary.schemaVersion).toBe("0.3.0");
+    expect(summary.keyformProperties).toContain("vertex_deltas");
+    expect(summary.keyformProperties).toContain("drawOrder");
+    expect(summary.keyformCurves).toContain("cubic_bezier");
     expect(summary.modifierTypes).toContain("lip_sync");
     expect(summary.supportsGlue).toBe(true);
 
@@ -183,12 +187,60 @@ describe("@openrig/spec", () => {
     expect(validateProject(v1Project).ok).toBe(true);
 
     const migrated = migrateProject(v1Project);
-    expect(migrated.schemaVersion).toBe("0.2.0");
+    expect(migrated.schemaVersion).toBe("0.3.0");
     expect(migrated.glue).toEqual([]);
     expect(migrated).not.toBe(v1Project);
     expect(v1Project.schemaVersion).toBe("0.1.0");
     expect(v1Project.glue).toBeUndefined();
     expect(validateProject(migrated).ok).toBe(true);
+
+    const v2Project: OpenRigProject = {
+      ...makeBaseProject(),
+      schemaVersion: "0.2.0",
+      keyforms: [
+        {
+          id: "kf_v2_pos",
+          targetId: "head",
+          property: "position",
+          coords: { ParamAngleX: 30 },
+          value: [12, 0],
+        },
+      ],
+      modifiers: [
+        {
+          id: "mod_breath_v2",
+          type: "breath",
+          enabled: true,
+          bodyIds: [],
+          headIds: ["head"],
+          amplitudeY: 4,
+          scaleAmp: 0.01,
+          periodSec: 3.2,
+        },
+      ],
+      glue: [
+        {
+          id: "glue_v2",
+          name: "Head-Pupil",
+          enabled: true,
+          meshAId: "head",
+          meshBId: "pupil",
+          bias: 0.5,
+          strength: 1,
+          pairs: [{ indexA: 0, indexB: 0, weight: 1 }],
+        },
+      ],
+      presets: { look_right: { ParamAngleX: 30 } },
+    };
+    const migratedV2 = migrateProject(v2Project);
+    expect(migratedV2.schemaVersion).toBe("0.3.0");
+    expect(migratedV2.keyforms).toEqual(v2Project.keyforms);
+    expect(migratedV2.modifiers).toEqual(v2Project.modifiers);
+    expect(migratedV2.glue).toEqual(v2Project.glue);
+    expect(migratedV2.presets).toEqual(v2Project.presets);
+    expect(v2Project.schemaVersion).toBe("0.2.0");
+    expect(migratedV2).not.toBe(v2Project);
+    expect(validateProject(migratedV2).ok).toBe(true);
   });
 
   it("round-trips all 8 new v0.2 SceneOps via inverseOps", () => {
@@ -410,5 +462,173 @@ describe("@openrig/spec", () => {
         (w) => w.code === "PHYSICS_UNKNOWN_PARAM" && w.message.includes("ParamPhysics_Hair"),
       ),
     ).toBe(false);
+  });
+
+  it("validates and round-trips M3 vertex_deltas, drawOrder, and curve metadata", () => {
+    const base = makeBaseProject();
+    base.nodes.push(
+      {
+        id: "custom_tri",
+        type: "mesh",
+        name: "Custom Tri",
+        parentId: null,
+        assetId: "head",
+        position: [0, 0],
+        pivot: [0.5, 0.5],
+        rotation: 0,
+        scale: [1, 1],
+        zDepth: 0,
+        drawOrder: 30,
+        opacity: 1,
+        visible: true,
+        blendMode: "normal",
+        meshSpec: {
+          kind: "custom",
+          vertices: [0, 0, 50, 0, 0, 50],
+          uvs: [0, 0, 1, 0, 0, 1],
+          triangles: [0, 1, 2],
+        },
+      },
+      {
+        id: "warp_m3",
+        type: "warp_deformer",
+        name: "Warp M3",
+        parentId: null,
+        bounds: { x: 0, y: 0, width: 100, height: 100 },
+        cols: 2,
+        rows: 2,
+        interpolation: "bilinear",
+        controlPoints: [
+          [0, 0],
+          [100, 0],
+          [0, 100],
+          [100, 100],
+        ],
+      },
+    );
+
+    const gridDeltas = Array.from({ length: 9 }, (_, i): [number, number] => [i, -i]);
+    const customDeltas: [number, number][] = [
+      [1, 0],
+      [0, 2],
+      [-1, -1],
+    ];
+
+    const { project, inverseOps } = applyOperations(base, [
+      {
+        op: "set_keyform",
+        keyform: {
+          id: "kf_vd_grid",
+          targetId: "head",
+          property: "vertex_deltas",
+          coords: { ParamAngleX: 30 },
+          value: gridDeltas,
+          curve: "ease_in_out",
+        },
+      },
+      {
+        op: "set_keyform",
+        keyform: {
+          id: "kf_vd_custom",
+          targetId: "custom_tri",
+          property: "vertex_deltas",
+          coords: { ParamAngleX: 30 },
+          value: customDeltas,
+          curve: [0.25, 0.1, 0.25, 1],
+        },
+      },
+      {
+        op: "set_keyform",
+        keyform: {
+          id: "kf_draw_order",
+          targetId: "pupil",
+          property: "drawOrder",
+          coords: { ParamAngleX: 30 },
+          value: -15,
+          curve: "step",
+        },
+      },
+    ]);
+
+    expect(validateProject(project).ok).toBe(true);
+    const undone = applyOperations(project, inverseOps);
+    expect(undone.project).toEqual(base);
+
+    // Mismatched vertex count, invalid non-mesh targets, non-finite & type mismatch drawOrder
+    const bad = structuredClone(base);
+    bad.keyforms.push(
+      {
+        id: "kf_vd_mismatch",
+        targetId: "head",
+        property: "vertex_deltas",
+        coords: { ParamAngleX: 30 },
+        value: [[0, 0], [1, 1]],
+      },
+      {
+        id: "kf_vd_bad_target",
+        targetId: "warp_m3",
+        property: "vertex_deltas",
+        coords: { ParamAngleX: 30 },
+        value: [[0, 0], [0, 0], [0, 0], [0, 0]],
+      },
+      {
+        id: "kf_do_bad_target",
+        targetId: "warp_m3",
+        property: "drawOrder",
+        coords: { ParamAngleX: 30 },
+        value: 5,
+      },
+      {
+        id: "kf_do_non_finite",
+        targetId: "head",
+        property: "drawOrder",
+        coords: { ParamAngleX: 30 },
+        value: Infinity,
+      },
+      {
+        id: "kf_do_bad_type",
+        targetId: "head",
+        property: "drawOrder",
+        coords: { ParamAngleX: 30 },
+        value: [1, 2],
+      },
+    );
+    const badRes = validateProject(bad);
+    expect(badRes.ok).toBe(false);
+    const badCodes = badRes.errors.map((e) => e.code);
+    expect(badCodes).toContain("VERTEX_DELTA_COUNT_MISMATCH");
+    expect(badCodes).toContain("KEYFORM_INVALID_TARGET");
+    expect(badCodes).toContain("KEYFORM_VALUE_NON_FINITE");
+    expect(badCodes).toContain("KEYFORM_VALUE_TYPE_MISMATCH");
+
+    // Verify both vertex_deltas and drawOrder emit KEYFORM_INVALID_TARGET on non-mesh node
+    expect(
+      badRes.errors.filter((e) => e.code === "KEYFORM_INVALID_TARGET").map((e) => e.targetId).sort(),
+    ).toEqual(["kf_do_bad_target", "kf_vd_bad_target"]);
+
+    // -Infinity also caught as non-finite
+    const negInf = structuredClone(base);
+    negInf.keyforms.push({
+      id: "kf_do_neg_inf",
+      targetId: "head",
+      property: "drawOrder",
+      coords: { ParamAngleX: 30 },
+      value: -Infinity,
+    });
+    expect(validateProject(negInf).errors.some((e) => e.code === "KEYFORM_VALUE_NON_FINITE")).toBe(true);
+
+    // Invalid cubic-bezier control point x outside [0, 1] rejected by schema
+    const badCurve = structuredClone(base) as unknown as { keyforms: unknown[] };
+    badCurve.keyforms.push({
+      id: "kf_bad_curve",
+      targetId: "head",
+      property: "rotation",
+      coords: { ParamAngleX: 30 },
+      value: 15,
+      curve: [-0.1, 0, 1.2, 1],
+    });
+    const curveRes = validateProject(badCurve);
+    expect(curveRes.ok).toBe(false);
+    expect(curveRes.errors.some((e) => e.code === "SCHEMA_INVALID")).toBe(true);
   });
 });

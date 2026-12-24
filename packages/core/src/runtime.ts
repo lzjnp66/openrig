@@ -74,6 +74,13 @@ function buildEvalStepMap(
       const dRot = typeof props?.rotation === "number" ? props.rotation : 0;
       const dScale: Vec2 = isVec2(props?.scale) ? props.scale : [1, 1];
       const dOp = typeof props?.opacity === "number" ? props.opacity : 1;
+      const dDrawOrder =
+        typeof props?.drawOrder === "number" && Number.isFinite(props.drawOrder)
+          ? props.drawOrder
+          : 0;
+      const vertexDeltas = Array.isArray(props?.vertex_deltas)
+        ? (props.vertex_deltas as Vec2[])
+        : null;
       evalStepMap.set(node.id, {
         type: "mesh",
         node,
@@ -85,6 +92,8 @@ function buildEvalStepMap(
         rotation: node.rotation + dRot,
         scale: [node.scale[0] * dScale[0], node.scale[1] * dScale[1]],
         opacity: node.opacity * dOp,
+        drawOrder: node.drawOrder + dDrawOrder,
+        vertexDeltas,
       });
     }
   }
@@ -439,10 +448,14 @@ export class RigRuntime {
       const baseX = ownStep.pivot[0] + ownStep.translation[0];
       const baseY = ownStep.pivot[1] + ownStep.translation[1];
 
+      const vertexDeltas = ownStep.vertexDeltas ?? null;
       const vxOut = new Float32Array(meshData.vertices.length);
-      for (let i = 0; i < meshData.vertices.length; i += 2) {
-        const lx = (meshData.vertices[i] - pivotLocalX) * ownSx;
-        const ly = (meshData.vertices[i + 1] - pivotLocalY) * ownSy;
+      for (let i = 0, vi = 0; i < meshData.vertices.length; i += 2, vi++) {
+        const d = vertexDeltas?.[vi];
+        const rx = meshData.vertices[i] + (d ? d[0] : 0);
+        const ry = meshData.vertices[i + 1] + (d ? d[1] : 0);
+        const lx = (rx - pivotLocalX) * ownSx;
+        const ly = (ry - pivotLocalY) * ownSy;
         let wx = baseX + lx * ownCos - ly * ownSin;
         let wy = baseY + lx * ownSin + ly * ownCos;
 
@@ -463,7 +476,7 @@ export class RigRuntime {
         nodeId: node.id,
         name: node.name,
         assetId: node.assetId,
-        drawOrder: node.drawOrder,
+        drawOrder: ownStep.drawOrder ?? node.drawOrder,
         opacity: Math.max(0, Math.min(1, ownStep.opacity * opacityMul)),
         visible: node.visible,
         blendMode: node.blendMode,

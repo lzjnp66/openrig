@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { RigRuntime } from "@openrig/core";
 import { getBuiltinModifierPlugins } from "@openrig/modifiers";
-import { OpenRigProject, validateProject } from "@openrig/spec";
+import { OpenRigProject, SCHEMA_VERSION, validateProject } from "@openrig/spec";
 import { afterEach, describe, expect, it } from "vitest";
 
 const REPO_ROOT = resolve(__dirname, "../../..");
@@ -71,7 +71,7 @@ describe("OpenRig v0.2 black-box CLI & cross-package acceptance", () => {
     expect(demoRes.status, demoRes.stderr).toBe(0);
 
     const initialRig = JSON.parse(readFileSync(join(projDir, "rig.json"), "utf-8")) as OpenRigProject;
-    expect(initialRig.schemaVersion).toBe("0.2.0");
+    expect(initialRig.schemaVersion).toBe(SCHEMA_VERSION);
     expect(initialRig.glue).toEqual([]);
     expect(initialRig.modifiers.some((m) => m.type === "lip_sync")).toBe(true);
     expect(initialRig.modifiers.some((m) => m.type === "hair_sway")).toBe(true);
@@ -139,7 +139,7 @@ describe("OpenRig v0.2 black-box CLI & cross-package acceptance", () => {
     expect(singleHtml).toContain("data:image/png;base64,");
     expect(singleHtml).not.toContain('fetch("./rig.json")');
 
-    // 6. migrate v0.1 -> v0.2
+    // 6. migrate v0.1 -> current schemaVersion
     const v1Dir = join(tmp, "v1");
     mkdirSync(v1Dir, { recursive: true });
     const v1Obj = structuredClone(exportedRig) as unknown as Record<string, unknown>;
@@ -151,7 +151,7 @@ describe("OpenRig v0.2 black-box CLI & cross-package acceptance", () => {
     const migRes = runCliBin(["migrate", v1Dir, "--out", v2Out]);
     expect(migRes.status, migRes.stderr).toBe(0);
     const migrated = JSON.parse(readFileSync(v2Out, "utf-8")) as OpenRigProject;
-    expect(migrated.schemaVersion).toBe("0.2.0");
+    expect(migrated.schemaVersion).toBe(SCHEMA_VERSION);
     expect(migrated.glue).toEqual([]);
 
     // 7. validate broken rig -> process exits with code 1

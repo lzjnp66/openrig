@@ -1,12 +1,20 @@
 import { MeshNode, OpenRigProject, OpenRigProjectSchema } from "./schema.js";
 
-function isVec2(v: unknown): v is [number, number] {
+function isRawVec2(v: unknown): v is [number, number] {
   return (
     Array.isArray(v) &&
     v.length === 2 &&
     typeof v[0] === "number" &&
     typeof v[1] === "number"
   );
+}
+
+function isVec2(v: unknown): v is [number, number] {
+  return isRawVec2(v) && Number.isFinite(v[0]) && Number.isFinite(v[1]);
+}
+
+function isRawVec2Array(v: unknown): v is [number, number][] {
+  return Array.isArray(v) && v.every((item) => isRawVec2(item));
 }
 
 function isVec2Array(v: unknown): v is [number, number][] {
@@ -246,7 +254,8 @@ export function validateProject(raw: unknown): ValidationResult {
         targetId: kf.id,
       });
     }
-    if (kf.property === "rotation" || kf.property === "opacity") {
+    const targetNode = nodeMap.get(kf.targetId);
+    if (kf.property === "rotation" || kf.property === "opacity" || kf.property === "drawOrder") {
       if (typeof kf.value !== "number") {
         errors.push({
           severity: "error",
@@ -254,18 +263,40 @@ export function validateProject(raw: unknown): ValidationResult {
           message: `Keyform "${kf.id}" property "${kf.property}" expects a number`,
           targetId: kf.id,
         });
+      } else if (!Number.isFinite(kf.value)) {
+        errors.push({
+          severity: "error",
+          code: "KEYFORM_VALUE_NON_FINITE",
+          message: `Keyform "${kf.id}" property "${kf.property}" must be a finite number`,
+          targetId: kf.id,
+        });
+      }
+      if (kf.property === "drawOrder" && targetNode && targetNode.type !== "mesh") {
+        errors.push({
+          severity: "error",
+          code: "KEYFORM_INVALID_TARGET",
+          message: `Keyform "${kf.id}" property "drawOrder" requires a mesh target node, got "${targetNode.type}"`,
+          targetId: kf.id,
+        });
       }
     } else if (kf.property === "position" || kf.property === "scale") {
-      if (!isVec2(kf.value)) {
+      if (!isRawVec2(kf.value)) {
         errors.push({
           severity: "error",
           code: "KEYFORM_VALUE_TYPE_MISMATCH",
           message: `Keyform "${kf.id}" property "${kf.property}" expects a [x, y] tuple`,
           targetId: kf.id,
         });
+      } else if (!isVec2(kf.value)) {
+        errors.push({
+          severity: "error",
+          code: "KEYFORM_VALUE_NON_FINITE",
+          message: `Keyform "${kf.id}" property "${kf.property}" must contain finite numbers`,
+          targetId: kf.id,
+        });
       }
     } else if (kf.property === "warp_deltas") {
-      if (!isVec2Array(kf.value)) {
+      if (!isRawVec2Array(kf.value)) {
         errors.push({
           severity: "error",
           code: "KEYFORM_VALUE_TYPE_MISMATCH",
@@ -273,7 +304,14 @@ export function validateProject(raw: unknown): ValidationResult {
           targetId: kf.id,
         });
       } else {
-        const targetNode = nodeMap.get(kf.targetId);
+        if (!isVec2Array(kf.value)) {
+          errors.push({
+            severity: "error",
+            code: "KEYFORM_VALUE_NON_FINITE",
+            message: `Keyform "${kf.id}" property "warp_deltas" must contain finite numbers`,
+            targetId: kf.id,
+          });
+        }
         if (targetNode?.type === "warp_deformer") {
           const expected = targetNode.cols * targetNode.rows;
           if (kf.value.length !== expected) {
@@ -283,6 +321,44 @@ export function validateProject(raw: unknown): ValidationResult {
               message: `Keyform "${kf.id}" warp_deltas expects ${expected} points (${targetNode.cols}x${targetNode.rows}), got ${kf.value.length}`,
               targetId: kf.id,
             });
+          }
+        }
+      }
+    } else if (kf.property === "vertex_deltas") {
+      if (!isRawVec2Array(kf.value)) {
+        errors.push({
+          severity: "error",
+          code: "KEYFORM_VALUE_TYPE_MISMATCH",
+          message: `Keyform "${kf.id}" property "vertex_deltas" expects a Vec2[] array`,
+          targetId: kf.id,
+        });
+      } else {
+        if (!isVec2Array(kf.value)) {
+          errors.push({
+            severity: "error",
+            code: "KEYFORM_VALUE_NON_FINITE",
+            message: `Keyform "${kf.id}" property "vertex_deltas" must contain finite numbers`,
+            targetId: kf.id,
+          });
+        }
+        if (targetNode) {
+          if (targetNode.type !== "mesh") {
+            errors.push({
+              severity: "error",
+              code: "KEYFORM_INVALID_TARGET",
+              message: `Keyform "${kf.id}" property "vertex_deltas" requires a mesh target node, got "${targetNode.type}"`,
+              targetId: kf.id,
+            });
+          } else {
+            const expected = getMeshVertexCount(targetNode);
+            if (kf.value.length !== expected) {
+              errors.push({
+                severity: "error",
+                code: "VERTEX_DELTA_COUNT_MISMATCH",
+                message: `Keyform "${kf.id}" vertex_deltas expects ${expected} vertices, got ${kf.value.length}`,
+                targetId: kf.id,
+              });
+            }
           }
         }
       }

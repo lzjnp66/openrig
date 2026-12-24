@@ -14,7 +14,16 @@ export function getSpecSummary() {
     nodeTypes: ["mesh", "rotation_deformer", "warp_deformer"],
     modifierTypes: ["breath", "blink", "hair_sway", "head_parallax", "lip_sync"],
     blendModes: ["normal", "multiply", "screen", "add"],
-    keyformProperties: ["position", "rotation", "scale", "opacity", "warp_deltas"],
+    keyformProperties: [
+      "position",
+      "rotation",
+      "scale",
+      "opacity",
+      "warp_deltas",
+      "vertex_deltas",
+      "drawOrder",
+    ],
+    keyformCurves: ["linear", "ease_in", "ease_out", "ease_in_out", "step", "cubic_bezier"],
     supportsGlue: true,
   };
 }

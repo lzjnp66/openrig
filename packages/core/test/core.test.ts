@@ -9,6 +9,7 @@ import {
   canvasToWarpLocal,
   createAutoGluePairs,
   createIdentityWarpPoints,
+  evaluateCurve,
   evaluateKeyforms,
   evaluateWarpPoint,
   generateContourMeshFromRgba,
@@ -539,7 +540,7 @@ describe("@openrig/core", () => {
     const raw = createDemoProjectRaw({ rigged: true });
     const demo = createDemoProject({ rigged: true });
 
-    expect(raw.project.schemaVersion).toBe("0.2.0");
+    expect(raw.project.schemaVersion).toBe(SCHEMA_VERSION);
     expect(raw.project.nodes.length).toBe(13);
     expect(raw.layers.length).toBe(13);
     expect(raw.project.glue).toEqual([]);
@@ -571,5 +572,353 @@ describe("@openrig/core", () => {
     for (let i = 1; i < frame.meshes.length; i++) {
       expect(frame.meshes[i].drawOrder).toBeGreaterThanOrEqual(frame.meshes[i - 1].drawOrder);
     }
+  });
+
+  it("applies local vertex_deltas through mesh transforms and parent deformers without mutating cached MeshData", () => {
+    const project = makeBaseProject({
+      parameters: [{ id: "ParamSmile", name: "Smile", min: 0, max: 1, default: 0 }],
+      nodes: [
+        {
+          id: "rot_parent",
+          type: "rotation_deformer",
+          name: "Rot",
+          parentId: null,
+          position: [200, 200],
+          rotation: 90,
+          scale: [1, 1],
+        },
+        {
+          id: "mouth",
+          type: "mesh",
+          name: "Mouth",
+          parentId: "rot_parent",
+          assetId: "a1", // 100x100
+          position: [150, 150],
+          pivot: [0.5, 0.5], // pivotCanvas before parent = [200, 200]
+          rotation: 0,
+          scale: [2, 1],
+          zDepth: 0,
+          drawOrder: 10,
+          opacity: 1,
+          visible: true,
+          blendMode: "normal",
+          meshSpec: { kind: "grid", cols: 1, rows: 1 }, // 4 vertices
+        },
+      ],
+      keyforms: [
+        {
+          id: "kf_vd_0",
+          targetId: "mouth",
+          property: "vertex_deltas",
+          coords: { ParamSmile: 0 },
+          value: [[0, 0], [0, 0], [0, 0], [0, 0]],
+        },
+        {
+          id: "kf_vd_1",
+          targetId: "mouth",
+          property: "vertex_deltas",
+          coords: { ParamSmile: 1 },
+          value: [[10, -20], [0, 0], [0, 0], [0, 0]],
+        },
+      ],
+    });
+
+    const rt = new RigRuntime(project);
+    const f0 = rt.step(0, { ParamSmile: 0 });
+    const f50 = rt.step(0, { ParamSmile: 0.5 });
+    const f100 = rt.step(0, { ParamSmile: 1 });
+    const f0Again = rt.step(0, { ParamSmile: 0 });
+
+    const m0 = f0.meshes[0];
+    const m50 = f50.meshes[0];
+    const m100 = f100.meshes[0];
+    const m0Again = f0Again.meshes[0];
+
+    // Vertex 0 local rest is (0, 0), pivotLocal is (50, 50):
+    // scale [2, 1] -> (-100, -50), parent rot +90 around (200, 200) -> (250, 100)
+    expect(m0.vertices[0]).toBeCloseTo(250, 4);
+    expect(m0.vertices[1]).toBeCloseTo(100, 4);
+
+    // At 100%: vertex 0 local becomes (10, -20) -> relative (-40, -70) -> scaled (-80, -70)
+    // -> parent rot +90 around (200, 200) -> (270, 120)
+    expect(m100.vertices[0]).toBeCloseTo(270, 4);
+    expect(m100.vertices[1]).toBeCloseTo(120, 4);
+
+    // At 50%: interpolated halfway -> (260, 110)
+    expect(m50.vertices[0]).toBeCloseTo(260, 4);
+    expect(m50.vertices[1]).toBeCloseTo(110, 4);
+
+    // Other vertices stay completely unshifted and vertex index order is stable
+    for (let i = 2; i < m0.vertices.length; i++) {
+      expect(m100.vertices[i]).toBeCloseTo(m0.vertices[i], 4);
+    }
+    expect(Array.from(m0Again.vertices)).toEqual(Array.from(m0.vertices));
+    expect(Array.from(m100.indices)).toEqual(Array.from(m0.indices));
+  });
+
+  it("interpolates and sorts dynamic drawOrder at runtime and composes independent axes additively", () => {
+    const project = makeBaseProject({
+      parameters: [
+        { id: "ParamArmDepth", name: "Arm Depth", min: 0, max: 1, default: 0 },
+        { id: "ParamExtraOrder", name: "Extra", min: 0, max: 1, default: 0 },
+      ],
+      nodes: [
+        {
+          id: "torso",
+          type: "mesh",
+          name: "Torso",
+          parentId: null,
+          assetId: "a1",
+          position: [0, 0],
+          pivot: [0.5, 0.5],
+          rotation: 0,
+          scale: [1, 1],
+          zDepth: 0,
+          drawOrder: 40,
+          opacity: 1,
+          visible: true,
+          blendMode: "normal",
+          meshSpec: { kind: "grid", cols: 1, rows: 1 },
+        },
+        {
+          id: "arm",
+          type: "mesh",
+          name: "Arm",
+          parentId: null,
+          assetId: "a2",
+          position: [0, 0],
+          pivot: [0.5, 0.5],
+          rotation: 0,
+          scale: [1, 1],
+          zDepth: 0,
+          drawOrder: 50,
+          opacity: 1,
+          visible: true,
+          blendMode: "normal",
+          meshSpec: { kind: "grid", cols: 1, rows: 1 },
+        },
+      ],
+      keyforms: [
+        { id: "arm_do_0", targetId: "arm", property: "drawOrder", coords: { ParamArmDepth: 0 }, value: 0 },
+        { id: "arm_do_1", targetId: "arm", property: "drawOrder", coords: { ParamArmDepth: 1 }, value: -30 },
+        { id: "arm_ex_0", targetId: "arm", property: "drawOrder", coords: { ParamExtraOrder: 0 }, value: 0 },
+        { id: "arm_ex_1", targetId: "arm", property: "drawOrder", coords: { ParamExtraOrder: 1 }, value: 25 },
+      ],
+    });
+
+    const rt = new RigRuntime(project);
+
+    const f0 = rt.step(0, { ParamArmDepth: 0, ParamExtraOrder: 0 });
+    expect(f0.meshes.map((m) => m.nodeId)).toEqual(["torso", "arm"]);
+    expect(f0.meshes[1].drawOrder).toBeCloseTo(50, 5);
+
+    const fHalf = rt.step(0, { ParamArmDepth: 0.5, ParamExtraOrder: 0 });
+    expect(fHalf.meshes.map((m) => m.nodeId)).toEqual(["arm", "torso"]);
+    expect(fHalf.meshes[0].drawOrder).toBeCloseTo(35, 5);
+
+    const f1 = rt.step(0, { ParamArmDepth: 1, ParamExtraOrder: 0 });
+    expect(f1.meshes.map((m) => m.nodeId)).toEqual(["arm", "torso"]);
+    expect(f1.meshes[0].drawOrder).toBeCloseTo(20, 5);
+
+    // Independent axis adds: 50 + (-30) + 25 = 45 -> back in front of torso (40)
+    const fComposed = rt.step(0, { ParamArmDepth: 1, ParamExtraOrder: 1 });
+    expect(fComposed.meshes.map((m) => m.nodeId)).toEqual(["torso", "arm"]);
+    expect(fComposed.meshes[1].drawOrder).toBeCloseTo(45, 5);
+  });
+
+  it("synthesizes 3D Cartesian corners via Boolean lattice inclusion-exclusion with zero-denom guards and new properties", () => {
+    const project = makeBaseProject({
+      parameters: [
+        { id: "ParamAngleX", name: "X", min: -30, max: 30, default: 0 },
+        { id: "ParamAngleY", name: "Y", min: -30, max: 30, default: 0 },
+        { id: "ParamAngleZ", name: "Z", min: -30, max: 30, default: 0 },
+        { id: "ParamBreath", name: "Breath", min: 0, max: 1, default: 0 },
+      ],
+      nodes: [
+        {
+          id: "head",
+          type: "mesh",
+          name: "Head",
+          parentId: null,
+          assetId: "a1",
+          position: [0, 0],
+          pivot: [0.5, 0.5],
+          rotation: 0,
+          scale: [1, 1],
+          zDepth: 0,
+          drawOrder: 10,
+          opacity: 1,
+          visible: true,
+          blendMode: "normal",
+          meshSpec: { kind: "grid", cols: 1, rows: 1 }, // 4 vertices
+        },
+      ],
+      keyforms: [
+        // 1D axes for position
+        { id: "px_neg", targetId: "head", property: "position", coords: { ParamAngleX: -30 }, value: [-10, 0] },
+        { id: "px_pos", targetId: "head", property: "position", coords: { ParamAngleX: 30 }, value: [10, 0] },
+        { id: "py_neg", targetId: "head", property: "position", coords: { ParamAngleY: -30 }, value: [0, -6] },
+        { id: "py_pos", targetId: "head", property: "position", coords: { ParamAngleY: 30 }, value: [0, 6] },
+        { id: "pz_neg", targetId: "head", property: "position", coords: { ParamAngleZ: -30 }, value: [-2, -1] },
+        { id: "pz_pos", targetId: "head", property: "position", coords: { ParamAngleZ: 30 }, value: [2, 1] },
+        // Custom 2D sub-face corner on (X=30, Y=30) with residual (+5, +4) beyond [10, 6]
+        { id: "pxy_pos", targetId: "head", property: "position", coords: { ParamAngleX: 30, ParamAngleY: 30 }, value: [15, 10] },
+        // Explicit 3D corner that must NOT be overwritten
+        { id: "pxyz_explicit", targetId: "head", property: "position", coords: { ParamAngleX: -30, ParamAngleY: -30, ParamAngleZ: -30 }, value: [-99, -88] },
+        // Unrelated parameter bindings that must remain intact
+        { id: "p_breath_0", targetId: "head", property: "position", coords: { ParamBreath: 0 }, value: [0, 0] },
+        { id: "p_breath", targetId: "head", property: "position", coords: { ParamBreath: 1 }, value: [0, -3] },
+
+        // Multiplicative 3D opacity with a zero axis value (zero-denom protection)
+        { id: "op_x", targetId: "head", property: "opacity", coords: { ParamAngleX: 30 }, value: 0 },
+        { id: "op_y", targetId: "head", property: "opacity", coords: { ParamAngleY: 30 }, value: 0.5 },
+        { id: "op_z", targetId: "head", property: "opacity", coords: { ParamAngleZ: 30 }, value: 0.8 },
+
+        // Multiplicative 3D scale
+        { id: "sc_x", targetId: "head", property: "scale", coords: { ParamAngleX: 30 }, value: [1.2, 1] },
+        { id: "sc_y", targetId: "head", property: "scale", coords: { ParamAngleY: 30 }, value: [1, 1.5] },
+        { id: "sc_z", targetId: "head", property: "scale", coords: { ParamAngleZ: 30 }, value: [0.5, 2] },
+
+        // 3D drawOrder and vertex_deltas
+        { id: "do_x", targetId: "head", property: "drawOrder", coords: { ParamAngleX: 30 }, value: 5 },
+        { id: "do_y", targetId: "head", property: "drawOrder", coords: { ParamAngleY: 30 }, value: -10 },
+        { id: "do_z", targetId: "head", property: "drawOrder", coords: { ParamAngleZ: 30 }, value: 2 },
+        {
+          id: "vd_x",
+          targetId: "head",
+          property: "vertex_deltas",
+          coords: { ParamAngleX: 30 },
+          value: [[4, 0], [0, 0], [0, 0], [0, 0]],
+        },
+        {
+          id: "vd_y",
+          targetId: "head",
+          property: "vertex_deltas",
+          coords: { ParamAngleY: 30 },
+          value: [[0, 6], [0, 0], [0, 0], [0, 0]],
+        },
+        {
+          id: "vd_z",
+          targetId: "head",
+          property: "vertex_deltas",
+          coords: { ParamAngleZ: 30 },
+          value: [[-1, 2], [0, 0], [0, 0], [0, 0]],
+        },
+      ],
+    });
+
+    const axes = ["ParamAngleX", "ParamAngleY", "ParamAngleZ"];
+    const posOps = buildCornerSynthesisOps(project, { targetId: "head", property: "position", axes });
+    // 7 lower-dim bindings removed (6 1D + 1 2D sub-face), 26 set_keyform emitted (27 - 1 explicit 3D)
+    expect(posOps.filter((o) => o.op === "remove_keyform").length).toBe(7);
+    expect(posOps.filter((o) => o.op === "set_keyform").length).toBe(26);
+
+    const opOps = buildCornerSynthesisOps(project, { targetId: "head", property: "opacity", axes });
+    const scOps = buildCornerSynthesisOps(project, { targetId: "head", property: "scale", axes });
+    const doOps = buildCornerSynthesisOps(project, { targetId: "head", property: "drawOrder", axes });
+    const vdOps = buildCornerSynthesisOps(project, { targetId: "head", property: "vertex_deltas", axes });
+
+    const { project: next } = applyOperations(project, [
+      ...posOps,
+      ...opOps,
+      ...scOps,
+      ...doOps,
+      ...vdOps,
+    ]);
+
+    expect(next.keyforms.filter((k) => k.property === "position" && !("ParamBreath" in k.coords)).length).toBe(27);
+    expect(next.keyforms.some((k) => k.id === "p_breath")).toBe(true);
+    expect(next.keyforms.find((k) => k.id === "pxyz_explicit")?.value).toEqual([-99, -88]);
+
+    // Pure 1D corner (-30, 30, -30): [-10, 0] + [0, 6] + [-2, -1] = [-12, 5]
+    const cNegPosNeg = evaluateKeyforms(next.keyforms, {
+      ParamAngleX: -30,
+      ParamAngleY: 30,
+      ParamAngleZ: -30,
+      ParamBreath: 0,
+    }).get("head");
+    expect(cNegPosNeg?.position).toEqual([-12, 5]);
+
+    // 3D corner (30, 30, 30) propagates the custom 2D sub-face residual:
+    // V(x,y) + V(x,z) + V(y,z) - V(x) - V(y) - V(z) + V(c)
+    // = [15,10] + [12,1] + [2,7] - [10,0] - [0,6] - [2,1] + [0,0] = [17, 11]
+    const cAllPos = evaluateKeyforms(next.keyforms, {
+      ParamAngleX: 30,
+      ParamAngleY: 30,
+      ParamAngleZ: 30,
+      ParamBreath: 0,
+    }).get("head");
+    expect(cAllPos?.position).toEqual([17, 11]);
+    expect(cAllPos?.opacity).toBe(0);
+    expect(Number.isFinite(cAllPos?.opacity as number)).toBe(true);
+    expect((cAllPos?.scale as [number, number])[0]).toBeCloseTo(0.6, 5);
+    expect((cAllPos?.scale as [number, number])[1]).toBeCloseTo(3.0, 5);
+    expect(cAllPos?.drawOrder).toBeCloseTo(-3, 5);
+    expect((cAllPos?.vertex_deltas as [number, number][])[0]).toEqual([3, 8]);
+  });
+
+  it("evaluates nonlinear easing curves accurately while preserving linear and sparse fallback behavior", () => {
+    const sampleBezierParametric = (
+      u: number,
+      p1: number,
+      p2: number,
+    ) => {
+      const c = 3 * p1;
+      const b = 3 * (p2 - p1) - c;
+      const a = 1 - c - b;
+      return ((a * u + b) * u + c) * u;
+    };
+
+    // Linear, step, named presets
+    expect(evaluateCurve(0)).toBe(0);
+    expect(evaluateCurve(0.37, "linear")).toBeCloseTo(0.37, 7);
+    expect(evaluateCurve(1, "linear")).toBe(1);
+    expect(evaluateCurve(0, "step")).toBe(0);
+    expect(evaluateCurve(0.999, "step")).toBe(0);
+    expect(evaluateCurve(1, "step")).toBe(1);
+    expect(evaluateCurve(0.5, "ease_in_out")).toBeCloseTo(0.5, 5);
+    expect(evaluateCurve(0.25, "ease_in")).toBeLessThan(0.25);
+    expect(evaluateCurve(0.25, "ease_out")).toBeGreaterThan(0.25);
+
+    // Custom cubic-bezier, overshoot curve, and degenerate boundaries
+    const curves: [number, number, number, number][] = [
+      [0.25, 0.1, 0.25, 1],
+      [0.34, 1.56, 0.64, 1],
+      [0, 0, 0, 1],
+      [1, 0, 1, 1],
+    ];
+    for (const c of curves) {
+      expect(evaluateCurve(0, c)).toBe(0);
+      expect(evaluateCurve(1, c)).toBe(1);
+      for (const u of [0.1, 0.25, 0.5, 0.75, 0.9]) {
+        const x = sampleBezierParametric(u, c[0], c[2]);
+        const expectedY = sampleBezierParametric(u, c[1], c[3]);
+        expect(evaluateCurve(x, c)).toBeCloseTo(expectedY, 5);
+      }
+    }
+
+    // Multi-segment curves: outgoing curve on lo binding controls only its segment
+    const multiSeg = [
+      { id: "s0", targetId: "n", property: "rotation" as const, coords: { X: -30 }, value: 0, curve: "step" as const },
+      { id: "s1", targetId: "n", property: "rotation" as const, coords: { X: 0 }, value: 100 },
+      { id: "s2", targetId: "n", property: "rotation" as const, coords: { X: 30 }, value: 200 },
+    ];
+    expect(evaluateKeyforms(multiSeg, { X: -15 }).get("n")?.rotation).toBeCloseTo(0, 5);
+    expect(evaluateKeyforms(multiSeg, { X: 15 }).get("n")?.rotation).toBeCloseTo(150, 5);
+
+    // 2-keyframe fallback when curve is authored only on the final binding
+    const twoKeyHi = [
+      { id: "h0", targetId: "n", property: "rotation" as const, coords: { X: 0 }, value: 0 },
+      { id: "h1", targetId: "n", property: "rotation" as const, coords: { X: 1 }, value: 100, curve: "ease_out" as const },
+    ];
+    expect(evaluateKeyforms(twoKeyHi, { X: 0.25 }).get("n")?.rotation).toBeGreaterThan(25);
+
+    // 2D sparse grid with curve remains well-behaved
+    const sparse2D = [
+      { id: "sp1", targetId: "n", property: "rotation" as const, coords: { X: -1, Y: -1 }, value: 0, curve: "ease_in_out" as const },
+      { id: "sp2", targetId: "n", property: "rotation" as const, coords: { X: 1, Y: -1 }, value: 10 },
+      { id: "sp3", targetId: "n", property: "rotation" as const, coords: { X: 1, Y: 1 }, value: 30 },
+    ];
+    expect(evaluateKeyforms(sparse2D, { X: 0, Y: 1 }).get("n")?.rotation).toBeCloseTo(15, 4);
   });
 });

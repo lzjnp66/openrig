@@ -1,4 +1,11 @@
-import { AssetDef, MeshNode } from "@openrig/spec";
+import { AssetDef, MeshNode, MeshSpec } from "@openrig/spec";
+
+export function getMeshVertexCount(meshSpec: MeshSpec): number {
+  if (meshSpec.kind === "grid") {
+    return (Math.max(1, meshSpec.cols) + 1) * (Math.max(1, meshSpec.rows) + 1);
+  }
+  return Math.floor(meshSpec.vertices.length / 2);
+}
 
 export interface MeshData {
   vertices: Float32Array;

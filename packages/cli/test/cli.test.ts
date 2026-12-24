@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { createDemoProject } from "@openrig/core/demo";
-import { OpenRigProject } from "@openrig/spec";
+import { OpenRigProject, SCHEMA_VERSION } from "@openrig/spec";
 import { runCli } from "../src/commands.js";
 import { isWithinDir, startStudioServer, StudioServerHandle } from "../src/studio-server.js";
 
@@ -138,7 +138,7 @@ describe("@openrig/cli & studio-server", () => {
     writeFileSync(join(brokenDir, "rig.json"), JSON.stringify(broken, null, 2), "utf-8");
     expect(await runCli(["validate", brokenDir])).toBe(1);
 
-    // Migrate v0.1 project to v0.2 (--out and in-place)
+    // Migrate v0.1 and v0.2 projects to current schemaVersion (--out and in-place)
     const v1Dir = join(tmp, "v1-proj");
     mkdirSync(v1Dir, { recursive: true });
     const v1Proj = structuredClone(pngProj) as unknown as Record<string, unknown>;
@@ -146,16 +146,27 @@ describe("@openrig/cli & studio-server", () => {
     delete v1Proj.glue;
     writeFileSync(join(v1Dir, "rig.json"), JSON.stringify(v1Proj, null, 2), "utf-8");
 
-    const migratedOut = join(tmp, "v2-out", "rig.json");
+    const migratedOut = join(tmp, "v3-out", "rig.json");
     expect(await runCli(["migrate", v1Dir, "--out", migratedOut])).toBe(0);
     const outObj = JSON.parse(readFileSync(migratedOut, "utf-8")) as OpenRigProject;
-    expect(outObj.schemaVersion).toBe("0.2.0");
+    expect(outObj.schemaVersion).toBe(SCHEMA_VERSION);
     expect(outObj.glue).toEqual([]);
 
     expect(await runCli(["migrate", v1Dir])).toBe(0);
     const inPlaceObj = JSON.parse(readFileSync(join(v1Dir, "rig.json"), "utf-8")) as OpenRigProject;
-    expect(inPlaceObj.schemaVersion).toBe("0.2.0");
+    expect(inPlaceObj.schemaVersion).toBe(SCHEMA_VERSION);
     expect(inPlaceObj.glue).toEqual([]);
+
+    const v2Dir = join(tmp, "v2-proj");
+    mkdirSync(v2Dir, { recursive: true });
+    const v2Proj = structuredClone(pngProj) as unknown as Record<string, unknown>;
+    v2Proj.schemaVersion = "0.2.0";
+    writeFileSync(join(v2Dir, "rig.json"), JSON.stringify(v2Proj, null, 2), "utf-8");
+    const migratedV2Out = join(tmp, "v2-to-v3", "rig.json");
+    expect(await runCli(["migrate", v2Dir, "--out", migratedV2Out])).toBe(0);
+    const v2OutObj = JSON.parse(readFileSync(migratedV2Out, "utf-8")) as OpenRigProject;
+    expect(v2OutObj.schemaVersion).toBe(SCHEMA_VERSION);
+    expect(v2OutObj.glue).toEqual(pngProj.glue);
 
     // Export standalone player in --single-file mode (directory and explicit .html path)
     const singleDir = join(tmp, "single-dir");
@@ -245,7 +256,7 @@ describe("@openrig/cli & studio-server", () => {
       const savedAfterPut = JSON.parse(
         readFileSync(join(projDir, "rig.json"), "utf-8"),
       ) as OpenRigProject;
-      expect(savedAfterPut.schemaVersion).toBe("0.2.0");
+      expect(savedAfterPut.schemaVersion).toBe(SCHEMA_VERSION);
       expect(savedAfterPut.glue).toEqual([]);
 
       // POST /api/apply updates rig.json & broadcasts WS project_updated

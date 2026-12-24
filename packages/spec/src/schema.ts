@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const SCHEMA_VERSION = "0.2.0" as const;
+export const SCHEMA_VERSION = "0.3.0" as const;
 
 export const Vec2Schema = z.tuple([z.number(), z.number()]);
 export type Vec2 = z.infer<typeof Vec2Schema>;
@@ -142,12 +142,19 @@ export const SceneNodeSchema = z.discriminatedUnion("type", [
 ]);
 export type SceneNode = z.infer<typeof SceneNodeSchema>;
 
+/**
+ * Keyform target property.
+ * Additive offsets: position, rotation, drawOrder, warp_deltas, vertex_deltas.
+ * Multiplicative factors: scale, opacity.
+ */
 export const KeyformPropertySchema = z.enum([
   "position",
   "rotation",
   "scale",
   "opacity",
   "warp_deltas",
+  "vertex_deltas",
+  "drawOrder",
 ]);
 export type KeyformProperty = z.infer<typeof KeyformPropertySchema>;
 
@@ -158,12 +165,36 @@ export const KeyformValueSchema = z.union([
 ]);
 export type KeyformValue = z.infer<typeof KeyformValueSchema>;
 
+export const CubicBezierCurveSchema = z.tuple([
+  z.number().finite().min(0).max(1),
+  z.number().finite(),
+  z.number().finite().min(0).max(1),
+  z.number().finite(),
+]);
+export type CubicBezierCurve = z.infer<typeof CubicBezierCurveSchema>;
+
+export const KeyformCurvePresetSchema = z.enum([
+  "linear",
+  "ease_in",
+  "ease_out",
+  "ease_in_out",
+  "step",
+]);
+export type KeyformCurvePreset = z.infer<typeof KeyformCurvePresetSchema>;
+
+export const KeyformCurveSchema = z.union([
+  KeyformCurvePresetSchema,
+  CubicBezierCurveSchema,
+]);
+export type KeyformCurve = z.infer<typeof KeyformCurveSchema>;
+
 export const KeyformBindingSchema = z.object({
   id: z.string().min(1),
   targetId: z.string().min(1),
   property: KeyformPropertySchema,
   coords: z.record(z.string().min(1), z.number()),
   value: KeyformValueSchema,
+  curve: KeyformCurveSchema.optional(),
 });
 export type KeyformBinding = z.infer<typeof KeyformBindingSchema>;
 
@@ -280,7 +311,7 @@ export const PhysicsRigDefSchema = z.object({
 export type PhysicsRigDef = z.infer<typeof PhysicsRigDefSchema>;
 
 export const OpenRigProjectSchema = z.object({
-  schemaVersion: z.enum(["0.1.0", "0.2.0"]),
+  schemaVersion: z.enum(["0.1.0", "0.2.0", "0.3.0"]),
   meta: z.object({
     name: z.string().min(1),
     author: z.string().optional(),

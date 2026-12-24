@@ -23,6 +23,8 @@ export interface EvaluatedMeshTransform {
   rotation: number;
   scale: Vec2;
   opacity: number;
+  drawOrder?: number;
+  vertexDeltas?: Vec2[] | null;
 }
 
 export type EvaluatedDeformer = EvaluatedRotationDeformer | EvaluatedWarpDeformer;

@@ -60,7 +60,7 @@ Commands:
                                               Import PSD or PNG folder into OpenRig project
   openrig inspect <dir> [--json]              Inspect scene nodes, modifiers, and diagnostics
   openrig validate <dir> [--json]             Validate rig.json schema & semantics
-  openrig migrate <dir> [--out <path>]        Migrate v0.1 rig.json to v0.2
+  openrig migrate <dir> [--out <path>]        Migrate v0.1/v0.2 rig.json to v0.3
   openrig apply <dir> --ops <file-or-json>    Apply atomic SceneOp[] and save rig.json
   openrig bake <dir> --modifier <id>          Bake a SmartModifier into native deformers/keyforms
   openrig snapshot <dir> -o <out.png> [--poses a,b,c]
