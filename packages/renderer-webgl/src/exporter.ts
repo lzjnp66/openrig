@@ -5,6 +5,7 @@ import { OpenRigProject } from "@openrig/spec";
 
 export interface ExportStandalonePlayerOptions {
   singleFile?: boolean;
+  useAtlas?: boolean;
 }
 
 export function escapeEmbeddedJson(value: unknown): string {
@@ -65,6 +66,7 @@ export function exportStandalonePlayer(
   const bundleSrc = readFileSync(bundlePath, "utf-8");
 
   const singleFile = Boolean(options?.singleFile);
+  const defaultUseAtlas = options?.useAtlas ?? true;
   const absOut = resolve(outputDir);
   let finalOutDir: string;
   let htmlFileName: string;
@@ -212,6 +214,8 @@ export function exportStandalonePlayer(
     (async () => {
       const params = new URLSearchParams(location.search);
       const transparent = params.get("transparent") === "1";
+      const atlasParam = params.get("atlas");
+      const useAtlas = atlasParam === "0" ? false : atlasParam === "1" ? true : ${defaultUseAtlas ? "true" : "false"};
       if (transparent) document.body.classList.add("transparent");
 
       const canvas = document.getElementById("stage");
@@ -231,6 +235,7 @@ export function exportStandalonePlayer(
         project,
         assetUrls,
         transparent,
+        useAtlas,
       });
 
       const statusEl = document.getElementById("status");

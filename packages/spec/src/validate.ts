@@ -21,6 +21,30 @@ function isVec2Array(v: unknown): v is [number, number][] {
   return Array.isArray(v) && v.every((item) => isVec2(item));
 }
 
+function isRawColor4(v: unknown): v is [number, number, number, number] {
+  return (
+    Array.isArray(v) &&
+    v.length === 4 &&
+    typeof v[0] === "number" &&
+    typeof v[1] === "number" &&
+    typeof v[2] === "number" &&
+    typeof v[3] === "number"
+  );
+}
+
+function isFiniteColor4(v: [number, number, number, number]): boolean {
+  return (
+    Number.isFinite(v[0]) &&
+    Number.isFinite(v[1]) &&
+    Number.isFinite(v[2]) &&
+    Number.isFinite(v[3])
+  );
+}
+
+function isUnitColor4(v: [number, number, number, number]): boolean {
+  return v.every((c) => c >= 0 && c <= 1);
+}
+
 function getMeshVertexCount(mesh: MeshNode): number {
   if (mesh.meshSpec.kind === "grid") {
     return (mesh.meshSpec.cols + 1) * (mesh.meshSpec.rows + 1);
@@ -361,6 +385,37 @@ export function validateProject(raw: unknown): ValidationResult {
             }
           }
         }
+      }
+    } else if (kf.property === "multiplyColor" || kf.property === "screenColor") {
+      if (!isRawColor4(kf.value)) {
+        errors.push({
+          severity: "error",
+          code: "KEYFORM_VALUE_TYPE_MISMATCH",
+          message: `Keyform "${kf.id}" property "${kf.property}" expects a [r, g, b, a] Color4 tuple`,
+          targetId: kf.id,
+        });
+      } else if (!isFiniteColor4(kf.value)) {
+        errors.push({
+          severity: "error",
+          code: "KEYFORM_VALUE_NON_FINITE",
+          message: `Keyform "${kf.id}" property "${kf.property}" must contain finite numbers`,
+          targetId: kf.id,
+        });
+      } else if (!isUnitColor4(kf.value)) {
+        errors.push({
+          severity: "error",
+          code: "KEYFORM_VALUE_OUT_OF_RANGE",
+          message: `Keyform "${kf.id}" property "${kf.property}" channels must lie within [0, 1]`,
+          targetId: kf.id,
+        });
+      }
+      if (targetNode && targetNode.type !== "mesh") {
+        errors.push({
+          severity: "error",
+          code: "KEYFORM_INVALID_TARGET",
+          message: `Keyform "${kf.id}" property "${kf.property}" requires a mesh target node, got "${targetNode.type}"`,
+          targetId: kf.id,
+        });
       }
     }
     for (const paramId of Object.keys(kf.coords)) {

@@ -82,6 +82,10 @@ function formatKeyformValue(val: KeyformValue): string {
   if (val.length === 2 && typeof val[0] === "number") {
     return `[${(val as Vec2)[0].toFixed(1)}, ${(val as Vec2)[1].toFixed(1)}]`;
   }
+  if (val.length === 4 && typeof val[0] === "number") {
+    const c = val as [number, number, number, number];
+    return `rgba(${c[0].toFixed(2)}, ${c[1].toFixed(2)}, ${c[2].toFixed(2)}, ${c[3].toFixed(2)})`;
+  }
   return `${(val as Vec2[]).length} 控制点偏移`;
 }
 

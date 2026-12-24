@@ -1,6 +1,14 @@
 import { EvaluatedFrame, EvaluatedMesh } from "@openrig/core";
+import {
+  AtlasPackResult,
+  AtlasPlacement,
+  packTextureAtlas,
+  planRenderBatches,
+  remapUvsToAtlas,
+  RenderBatchItem,
+} from "./atlas.js";
 
-const VERT_SRC = `#version 300 es
+export const VERT_SRC = `#version 300 es
 precision highp float;
 in vec2 a_pos;
 in vec2 a_uv;
@@ -20,7 +28,7 @@ void main() {
 }
 `;
 
-const FRAG_MESH_SRC = `#version 300 es
+export const FRAG_MESH_SRC = `#version 300 es
 precision highp float;
 in vec2 v_uv;
 in vec2 v_screenUv;
@@ -30,24 +38,85 @@ uniform float u_opacity;
 uniform int u_useMask;
 uniform int u_invertMask;
 uniform int u_maskPass;
+uniform vec4 u_multiplyColor;
+uniform vec4 u_screenColor;
 out vec4 outColor;
 
 void main() {
   vec4 c = texture(u_tex, v_uv);
   // Texture is uploaded with UNPACK_PREMULTIPLY_ALPHA_WEBGL = true
   if (u_maskPass == 1) {
-    float a = c.a * u_opacity;
+    float a = c.a * u_opacity * u_multiplyColor.a;
     outColor = vec4(a, a, a, a);
     return;
   }
+  // Premultiplied-alpha safe multiply + screen tint (bit-identical to v0.2 when default)
+  vec3 mulRgb = c.rgb * u_multiplyColor.rgb;
+  vec3 scrRgb = mulRgb + u_screenColor.rgb * max(vec3(0.0), vec3(c.a) - mulRgb);
+  vec4 tinted = vec4(scrRgb * u_multiplyColor.a, c.a * u_multiplyColor.a);
   float maskFactor = 1.0;
   if (u_useMask == 1) {
     float m = texture(u_mask, v_screenUv).a;
     maskFactor = u_invertMask == 1 ? (1.0 - m) : m;
   }
-  outColor = c * (u_opacity * maskFactor);
+  outColor = tinted * (u_opacity * maskFactor);
 }
 `;
+
+const DEFAULT_MULTIPLY: readonly [number, number, number, number] = [1, 1, 1, 1];
+const DEFAULT_SCREEN: readonly [number, number, number, number] = [0, 0, 0, 0];
+
+export interface RenderFrameStats {
+  drawCalls: number;
+  mainDrawCalls: number;
+  maskPasses: number;
+  textureBinds: number;
+  batchedMeshes: number;
+  atlasPages: number;
+}
+
+export interface WebGL2RendererOptions {
+  useAtlas?: boolean;
+  atlasMaxSize?: number;
+  atlasPadding?: number;
+}
+
+export interface UploadTexturesOptions {
+  useAtlas?: boolean;
+  maxSize?: number;
+  padding?: number;
+}
+
+function getSourceDimensions(source: TexImageSource): { width: number; height: number } {
+  const s = source as unknown as {
+    naturalWidth?: number;
+    naturalHeight?: number;
+    videoWidth?: number;
+    videoHeight?: number;
+    width?: number;
+    height?: number;
+  };
+  return {
+    width: Math.max(0, Math.floor(s.naturalWidth || s.videoWidth || s.width || 0)),
+    height: Math.max(0, Math.floor(s.naturalHeight || s.videoHeight || s.height || 0)),
+  };
+}
+
+function toDrawableCanvasSource(
+  source: TexImageSource,
+  width: number,
+  height: number,
+): CanvasImageSource {
+  if (typeof ImageData !== "undefined" && source instanceof ImageData) {
+    const tmp = document.createElement("canvas");
+    tmp.width = width;
+    tmp.height = height;
+    const ctx = tmp.getContext("2d");
+    if (ctx) ctx.putImageData(source, 0, 0);
+    return tmp;
+  }
+  return source as CanvasImageSource;
+}
 
 function compileShader(
   gl: WebGL2RenderingContext,
@@ -103,6 +172,23 @@ export class WebGL2RigRenderer {
   private idxBuf: WebGLBuffer;
 
   private textures = new Map<string, WebGLTexture>();
+  private atlasTextures: WebGLTexture[] = [];
+  private atlasLayout: AtlasPackResult | null = null;
+  private defaultUseAtlas: boolean;
+  private defaultAtlasMaxSize?: number;
+  private defaultAtlasPadding?: number;
+  private lastStats: RenderFrameStats = {
+    drawCalls: 0,
+    mainDrawCalls: 0,
+    maskPasses: 0,
+    textureBinds: 0,
+    batchedMeshes: 0,
+    atlasPages: 0,
+  };
+  private scratchPos = new Float32Array(0);
+  private scratchUv = new Float32Array(0);
+  private scratchIdx = new Uint16Array(0);
+
   private maskFbo: WebGLFramebuffer;
   private maskTex: WebGLTexture;
   private maskW = 0;
@@ -118,8 +204,10 @@ export class WebGL2RigRenderer {
   private uUseMask: WebGLUniformLocation;
   private uInvertMask: WebGLUniformLocation;
   private uMaskPass: WebGLUniformLocation;
+  private uMultiplyColor: WebGLUniformLocation;
+  private uScreenColor: WebGLUniformLocation;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, options?: WebGL2RendererOptions) {
     const gl = canvas.getContext("webgl2", {
       alpha: true,
       premultipliedAlpha: true,
@@ -130,6 +218,9 @@ export class WebGL2RigRenderer {
       throw new Error("WebGL2 context is unavailable on this canvas/browser");
     }
     this.gl = gl;
+    this.defaultUseAtlas = options?.useAtlas ?? true;
+    this.defaultAtlasMaxSize = options?.atlasMaxSize;
+    this.defaultAtlasPadding = options?.atlasPadding;
     this.program = createProgram(gl, VERT_SRC, FRAG_MESH_SRC);
 
     const vao = gl.createVertexArray();
@@ -168,6 +259,8 @@ export class WebGL2RigRenderer {
     this.uUseMask = gl.getUniformLocation(this.program, "u_useMask")!;
     this.uInvertMask = gl.getUniformLocation(this.program, "u_invertMask")!;
     this.uMaskPass = gl.getUniformLocation(this.program, "u_maskPass")!;
+    this.uMultiplyColor = gl.getUniformLocation(this.program, "u_multiplyColor")!;
+    this.uScreenColor = gl.getUniformLocation(this.program, "u_screenColor")!;
 
     const fbo = gl.createFramebuffer();
     const tex = gl.createTexture();
@@ -202,6 +295,9 @@ export class WebGL2RigRenderer {
 
   uploadTexture(assetId: string, source: TexImageSource): void {
     const gl = this.gl;
+    if (this.atlasLayout && assetId in this.atlasLayout.placements) {
+      delete this.atlasLayout.placements[assetId];
+    }
     let tex = this.textures.get(assetId);
     if (!tex) {
       const created = gl.createTexture();
@@ -219,10 +315,170 @@ export class WebGL2RigRenderer {
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
   }
 
+  /**
+   * Uploads multiple asset textures, optionally packing them into shared atlas pages
+   * with 1px edge extrusion (in browser environments) to prevent bilinear bleed.
+   */
+  uploadTextures(
+    sources: Record<string, TexImageSource> | Map<string, TexImageSource>,
+    options?: UploadTexturesOptions,
+  ): AtlasPackResult | null {
+    this.clearTextures();
+    const entries =
+      sources instanceof Map ? Array.from(sources.entries()) : Object.entries(sources);
+    if (entries.length === 0) return null;
+
+    const useAtlas = options?.useAtlas ?? this.defaultUseAtlas;
+    if (!useAtlas) {
+      for (const [id, src] of entries) {
+        this.uploadTexture(id, src);
+      }
+      return null;
+    }
+
+    const gl = this.gl;
+    const rawMaxTex = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    const hwMax = Number.isFinite(rawMaxTex) && rawMaxTex >= 16 ? rawMaxTex : 2048;
+    const maxSize = Math.min(hwMax, options?.maxSize ?? this.defaultAtlasMaxSize ?? 2048);
+    const padding = options?.padding ?? this.defaultAtlasPadding ?? 2;
+
+    const sourceMap = new Map<string, TexImageSource>();
+    const rects: Array<{ id: string; width: number; height: number }> = [];
+    for (const [id, src] of entries) {
+      sourceMap.set(id, src);
+      const { width, height } = getSourceDimensions(src);
+      if (width > 0 && height > 0) {
+        rects.push({ id, width, height });
+      } else {
+        this.uploadTexture(id, src);
+      }
+    }
+
+    const layout = packTextureAtlas(rects, { maxSize, padding, powerOfTwo: true });
+    this.atlasLayout = layout;
+
+    for (const page of layout.pages) {
+      const tex = gl.createTexture();
+      if (!tex) throw new Error("Failed to create atlas texture");
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+
+      if (typeof document !== "undefined") {
+        const pageCanvas = document.createElement("canvas");
+        pageCanvas.width = page.width;
+        pageCanvas.height = page.height;
+        const ctx = pageCanvas.getContext("2d");
+        if (!ctx) throw new Error("2D canvas context unavailable for texture atlas packing");
+        ctx.clearRect(0, 0, page.width, page.height);
+        ctx.imageSmoothingEnabled = false;
+
+        for (const p of page.placements) {
+          const src = sourceMap.get(p.id);
+          if (!src) continue;
+          const drawSrc = toDrawableCanvasSource(src, p.width, p.height);
+          ctx.drawImage(drawSrc, p.x, p.y, p.width, p.height);
+          if (padding >= 1) {
+            // 1px edge and corner extrusion prevents bilinear bleed inside shared atlas pages
+            ctx.drawImage(drawSrc, 0, 0, p.width, 1, p.x, p.y - 1, p.width, 1);
+            ctx.drawImage(drawSrc, 0, p.height - 1, p.width, 1, p.x, p.y + p.height, p.width, 1);
+            ctx.drawImage(drawSrc, 0, 0, 1, p.height, p.x - 1, p.y, 1, p.height);
+            ctx.drawImage(drawSrc, p.width - 1, 0, 1, p.height, p.x + p.width, p.y, 1, p.height);
+            ctx.drawImage(drawSrc, 0, 0, 1, 1, p.x - 1, p.y - 1, 1, 1);
+            ctx.drawImage(drawSrc, p.width - 1, 0, 1, 1, p.x + p.width, p.y - 1, 1, 1);
+            ctx.drawImage(drawSrc, 0, p.height - 1, 1, 1, p.x - 1, p.y + p.height, 1, 1);
+            ctx.drawImage(drawSrc, p.width - 1, p.height - 1, 1, 1, p.x + p.width, p.y + p.height, 1, 1);
+          }
+        }
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pageCanvas);
+      } else {
+        // Headless / mock WebGL2 fallback without DOM canvas
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA,
+          page.width,
+          page.height,
+          0,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          null,
+        );
+        for (const p of page.placements) {
+          const src = sourceMap.get(p.id);
+          if (!src) continue;
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, p.x, p.y, gl.RGBA, gl.UNSIGNED_BYTE, src);
+        }
+      }
+
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      this.atlasTextures.push(tex);
+    }
+
+    for (const id of layout.oversized) {
+      const src = sourceMap.get(id);
+      if (src) this.uploadTexture(id, src);
+    }
+
+    return layout;
+  }
+
+  getAtlasLayout(): AtlasPackResult | null {
+    return this.atlasLayout;
+  }
+
+  getLastFrameStats(): RenderFrameStats {
+    return { ...this.lastStats };
+  }
+
   clearTextures(): void {
     const gl = this.gl;
     for (const tex of this.textures.values()) gl.deleteTexture(tex);
     this.textures.clear();
+    for (const tex of this.atlasTextures) gl.deleteTexture(tex);
+    this.atlasTextures = [];
+    this.atlasLayout = null;
+  }
+
+  private resolveAssetBinding(
+    assetId: string,
+  ): { textureKey: string; texture: WebGLTexture; placement: AtlasPlacement | null } | null {
+    const placement = this.atlasLayout?.placements[assetId];
+    if (placement) {
+      const atlasTex = this.atlasTextures[placement.page];
+      if (atlasTex) {
+        return {
+          textureKey: `atlas:${placement.page}`,
+          texture: atlasTex,
+          placement,
+        };
+      }
+    }
+    const standalone = this.textures.get(assetId);
+    if (!standalone) return null;
+    return {
+      textureKey: `tex:${assetId}`,
+      texture: standalone,
+      placement: null,
+    };
+  }
+
+  private ensureScratchCapacity(vertFloats: number, indexCount: number): void {
+    if (this.scratchPos.length < vertFloats) {
+      const nextLen = Math.max(vertFloats, this.scratchPos.length * 2, 256);
+      this.scratchPos = new Float32Array(nextLen);
+    }
+    if (this.scratchUv.length < vertFloats) {
+      const nextLen = Math.max(vertFloats, this.scratchUv.length * 2, 256);
+      this.scratchUv = new Float32Array(nextLen);
+    }
+    if (this.scratchIdx.length < indexCount) {
+      const nextLen = Math.max(indexCount, this.scratchIdx.length * 2, 384);
+      this.scratchIdx = new Uint16Array(nextLen);
+    }
   }
 
   private setBlendMode(mode: EvaluatedMesh["blendMode"]): void {
@@ -244,22 +500,36 @@ export class WebGL2RigRenderer {
     }
   }
 
-  private drawMesh(mesh: EvaluatedMesh, opacity: number, maskPass: boolean, useMask: boolean, invertMask: boolean): void {
+  private drawGeometry(
+    vertices: Float32Array,
+    uvs: Float32Array,
+    indices: Uint16Array,
+    texture: WebGLTexture,
+    opacity: number,
+    multiplyColor: readonly [number, number, number, number],
+    screenColor: readonly [number, number, number, number],
+    maskPass: boolean,
+    useMask: boolean,
+    invertMask: boolean,
+    state: { boundTex0: WebGLTexture | null; textureBinds: number },
+  ): void {
     const gl = this.gl;
-    const tex = this.textures.get(mesh.assetId);
-    if (!tex) return;
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, mesh.vertices, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.uvBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, mesh.uvs, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, uvs, gl.DYNAMIC_DRAW);
 
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.idxBuf);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.DYNAMIC_DRAW);
 
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, tex);
+    if (state.boundTex0 !== texture) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      state.boundTex0 = texture;
+      state.textureBinds++;
+    }
     gl.uniform1i(this.uTex, 0);
 
     gl.activeTexture(gl.TEXTURE1);
@@ -267,11 +537,25 @@ export class WebGL2RigRenderer {
     gl.uniform1i(this.uMask, 1);
 
     gl.uniform1f(this.uOpacity, opacity);
+    gl.uniform4f(
+      this.uMultiplyColor,
+      multiplyColor[0],
+      multiplyColor[1],
+      multiplyColor[2],
+      multiplyColor[3],
+    );
+    gl.uniform4f(
+      this.uScreenColor,
+      screenColor[0],
+      screenColor[1],
+      screenColor[2],
+      screenColor[3],
+    );
     gl.uniform1i(this.uMaskPass, maskPass ? 1 : 0);
     gl.uniform1i(this.uUseMask, useMask ? 1 : 0);
     gl.uniform1i(this.uInvertMask, invertMask ? 1 : 0);
 
-    gl.drawElements(gl.TRIANGLES, mesh.indices.length, gl.UNSIGNED_SHORT, 0);
+    gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0);
   }
 
   render(frame: EvaluatedFrame, options?: RenderViewOptions): void {
@@ -287,13 +571,42 @@ export class WebGL2RigRenderer {
     // Map rig canvas size to WebGL viewport keeping aspect centered
     const fitScale = Math.min(canvasW / frame.width, canvasH / frame.height);
     const effZoom = zoom * fitScale;
-    const resX = canvasW;
-    const resY = canvasH;
-    const panX = pan[0];
-    const panY = pan[1];
 
     const meshById = new Map<string, EvaluatedMesh>();
-    for (const m of frame.meshes) meshById.set(m.nodeId, m);
+    const visibleItems: RenderBatchItem[] = [];
+    const visibleEntries: Array<{
+      mesh: EvaluatedMesh;
+      texture: WebGLTexture;
+      placement: AtlasPlacement | null;
+    }> = [];
+
+    for (const m of frame.meshes) {
+      meshById.set(m.nodeId, m);
+      if (!m.visible || m.opacity <= 0.001) continue;
+      const binding = this.resolveAssetBinding(m.assetId);
+      if (!binding) continue;
+      const maskTargetIds = m.clipTo?.targetIds ?? [];
+      const maskKey = maskTargetIds.length > 0 ? maskTargetIds.join("\0") : "";
+      visibleItems.push({
+        id: m.nodeId,
+        textureKey: binding.textureKey,
+        blendMode: m.blendMode,
+        maskKey,
+        maskTargetIds,
+        invertMask: Boolean(m.clipTo?.inverted),
+        opacity: m.opacity,
+        multiplyColor: m.multiplyColor ?? DEFAULT_MULTIPLY,
+        screenColor: m.screenColor ?? DEFAULT_SCREEN,
+        vertexCount: Math.floor(m.vertices.length / 2),
+      });
+      visibleEntries.push({
+        mesh: m,
+        texture: binding.texture,
+        placement: binding.placement,
+      });
+    }
+
+    const batches = planRenderBatches(visibleItems);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvasW, canvasH);
@@ -303,43 +616,137 @@ export class WebGL2RigRenderer {
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
     gl.enable(gl.BLEND);
-    gl.uniform2f(this.uResolution, resX, resY);
+    gl.uniform2f(this.uResolution, canvasW, canvasH);
     gl.uniform2f(this.uFrameSize, frame.width, frame.height);
-    gl.uniform2f(this.uPan, panX, panY);
+    gl.uniform2f(this.uPan, pan[0], pan[1]);
     gl.uniform1f(this.uZoom, effZoom);
 
-    for (const mesh of frame.meshes) {
-      if (!mesh.visible || mesh.opacity <= 0.001) continue;
+    const drawState = { boundTex0: null as WebGLTexture | null, textureBinds: 0 };
+    let drawCalls = 0;
+    let mainDrawCalls = 0;
+    let maskPasses = 0;
+    let lastMaskTargetKey: string | null = null;
 
-      const hasMask = Boolean(mesh.clipTo && mesh.clipTo.targetIds.length > 0);
-      if (hasMask && mesh.clipTo) {
+    for (const batch of batches) {
+      const hasMask = batch.maskKey.length > 0;
+      if (hasMask && batch.maskKey !== lastMaskTargetKey) {
+        // Unbind mask sampler before rendering into maskFbo to avoid WebGL2 feedback loops
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, null);
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.maskFbo);
         gl.viewport(0, 0, this.maskW, this.maskH);
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-        for (const targetId of mesh.clipTo.targetIds) {
+        for (const targetId of batch.maskTargetIds) {
           const target = meshById.get(targetId);
           if (!target || !target.visible || target.opacity <= 0.001) continue;
-          this.drawMesh(target, target.opacity, true, false, false);
+          const targetBinding = this.resolveAssetBinding(target.assetId);
+          if (!targetBinding) continue;
+          let targetUvs = target.uvs;
+          if (targetBinding.placement) {
+            this.ensureScratchCapacity(target.uvs.length, 0);
+            targetUvs = remapUvsToAtlas(target.uvs, targetBinding.placement, this.scratchUv);
+          }
+          this.drawGeometry(
+            target.vertices,
+            targetUvs,
+            target.indices,
+            targetBinding.texture,
+            target.opacity,
+            target.multiplyColor ?? DEFAULT_MULTIPLY,
+            DEFAULT_SCREEN,
+            true,
+            false,
+            false,
+            drawState,
+          );
+          drawCalls++;
         }
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.viewport(0, 0, canvasW, canvasH);
+        lastMaskTargetKey = batch.maskKey;
+        maskPasses++;
       }
 
-      this.setBlendMode(mesh.blendMode);
-      this.drawMesh(
-        mesh,
-        mesh.opacity,
+      const firstEntry = visibleEntries[batch.itemIndices[0]];
+      let batchVertices: Float32Array;
+      let batchUvs: Float32Array;
+      let batchIndices: Uint16Array;
+
+      if (batch.itemIndices.length === 1) {
+        batchVertices = firstEntry.mesh.vertices;
+        batchIndices = firstEntry.mesh.indices;
+        if (firstEntry.placement) {
+          this.ensureScratchCapacity(firstEntry.mesh.uvs.length, 0);
+          batchUvs = remapUvsToAtlas(firstEntry.mesh.uvs, firstEntry.placement, this.scratchUv);
+        } else {
+          batchUvs = firstEntry.mesh.uvs;
+        }
+      } else {
+        let totalVertFloats = 0;
+        let totalIndices = 0;
+        for (const idx of batch.itemIndices) {
+          const m = visibleEntries[idx].mesh;
+          totalVertFloats += m.vertices.length;
+          totalIndices += m.indices.length;
+        }
+        this.ensureScratchCapacity(totalVertFloats, totalIndices);
+
+        let vertFloatOffset = 0;
+        let indexOffset = 0;
+        let vertexBase = 0;
+        for (const idx of batch.itemIndices) {
+          const entry = visibleEntries[idx];
+          const m = entry.mesh;
+          this.scratchPos.set(m.vertices, vertFloatOffset);
+          if (entry.placement) {
+            const uvDst = this.scratchUv.subarray(vertFloatOffset, vertFloatOffset + m.uvs.length);
+            remapUvsToAtlas(m.uvs, entry.placement, uvDst);
+          } else {
+            this.scratchUv.set(m.uvs, vertFloatOffset);
+          }
+          for (let k = 0; k < m.indices.length; k++) {
+            this.scratchIdx[indexOffset + k] = m.indices[k] + vertexBase;
+          }
+          vertFloatOffset += m.vertices.length;
+          indexOffset += m.indices.length;
+          vertexBase += Math.floor(m.vertices.length / 2);
+        }
+        batchVertices = this.scratchPos.subarray(0, vertFloatOffset);
+        batchUvs = this.scratchUv.subarray(0, vertFloatOffset);
+        batchIndices = this.scratchIdx.subarray(0, indexOffset);
+      }
+
+      this.setBlendMode(batch.blendMode);
+      this.drawGeometry(
+        batchVertices,
+        batchUvs,
+        batchIndices,
+        firstEntry.texture,
+        batch.opacity,
+        batch.multiplyColor,
+        batch.screenColor,
         false,
         hasMask,
-        Boolean(mesh.clipTo?.inverted),
+        batch.invertMask,
+        drawState,
       );
+      mainDrawCalls++;
+      drawCalls++;
     }
 
     gl.bindVertexArray(null);
+    this.lastStats = {
+      drawCalls,
+      mainDrawCalls,
+      maskPasses,
+      textureBinds: drawState.textureBinds,
+      batchedMeshes: visibleEntries.length,
+      atlasPages: this.atlasTextures.length,
+    };
   }
 
   dispose(): void {

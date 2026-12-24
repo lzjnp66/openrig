@@ -252,18 +252,27 @@ export function ViewportCanvas() {
     };
   }, [micLipSync, setMicLipSync, setStatusMessage]);
 
-  // Synchronously clear previous GPU textures on assetUrls change, then upload guarded by cancelled
+  // Synchronously clear previous GPU textures on assetUrls change, then pack/upload atlas guarded by cancelled
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer) return;
     renderer.clearTextures();
     let cancelled = false;
-    Promise.all(
-      Object.entries(assetUrls).map(async ([id, url]) => {
-        const img = await loadImage(url);
-        if (!cancelled) renderer.uploadTexture(id, img);
-      }),
-    ).catch(() => {});
+    const entries = Object.entries(assetUrls);
+    Promise.allSettled(
+      entries.map(async ([id, url]) => ({ id, img: await loadImage(url) })),
+    )
+      .then((results) => {
+        if (cancelled) return;
+        const loaded: Record<string, HTMLImageElement> = {};
+        for (const res of results) {
+          if (res.status === "fulfilled") {
+            loaded[res.value.id] = res.value.img;
+          }
+        }
+        renderer.uploadTextures(loaded, { useAtlas: true });
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };

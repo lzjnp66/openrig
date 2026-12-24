@@ -6,10 +6,10 @@
 
 ## 特性（v0.2）
 
-- **开放、Git 友好的工程协议 (`@openrig/spec`)**：`schemaVersion: "0.3.0"`（兼容读取 v0.1 / v0.2 并提供 `migrateProject` 无损升级），支持 `vertex_deltas` / `drawOrder` 关键形与可选非线性缓动曲线元数据（`linear` / `ease_in` / `ease_out` / `ease_in_out` / `step` / cubic-bezier），包含 `GlueConstraint` 接缝约束与 `lip_sync` 口型修改器，提供 30 种可逆原子操作 `SceneOp[]` 与增强型 `validateProject` 诊断（关键形值类型/有限性/目标节点与 `warp_deltas`/`vertex_deltas` 数量校验、物理参数检查、`clipTo` 循环依赖检测、`glue` 顶点越界检查）。
-- **纯数学求值内核 (`@openrig/core`)**：零 DOM 依赖，支持**基于 Alpha 轮廓的纯 TS Delaunay 网格生成**（`generateContourMeshFromRgba`）与矩形子网格、**3D+ N 维布尔格容斥角点自动合成**（`buildCornerSynthesisOps`，向后兼容 2D 四角合成）、**非线性曲线求值**（`evaluateCurve`）及稀疏多维网格最近邻插值、本地空间 `vertex_deltas` 叠加与动态 `drawOrder` 排序、逐层顺序求值的父级变换链（`MeshNode`、`RotationDeformer` 含平移、`M×N WarpDeformer` 双线性 / Catmull-Rom 双三次插值及局部逆变换 `canvasToWarpLocal`）、**接缝 Glue 约束求解**与自动配对（`createAutoGluePairs`）、固定时间步长（`1/120s`）弹簧阻尼摆物理，以及无 Node 依赖的 13 层程序化演示立绘生成器（`@openrig/core/demo-raw` & `@openrig/core/demo`）。
+- **开放、Git 友好的工程协议 (`@openrig/spec`)**：`schemaVersion: "0.4.0"`（兼容读取 v0.1 / v0.2 / v0.3 并提供 `migrateProject` 无损升级），支持 `vertex_deltas` / `drawOrder` / `multiplyColor` / `screenColor` 关键形、节点染色与可逆 `set_tint` 操作、可选非线性缓动曲线元数据（`linear` / `ease_in` / `ease_out` / `ease_in_out` / `step` / cubic-bezier），包含 `GlueConstraint` 接缝约束与 `lip_sync` 口型修改器，提供 31 种可逆原子操作 `SceneOp[]` 与增强型 `validateProject` 诊断。
+- **纯数学求值内核 (`@openrig/core`)**：零 DOM 依赖，支持**基于 Alpha 轮廓的纯 TS Delaunay 网格生成**（`generateContourMeshFromRgba`）与矩形子网格、**3D+ N 维布尔格容斥角点自动合成**（`buildCornerSynthesisOps`，向后兼容 2D 四角合成）、**非线性曲线求值**（`evaluateCurve`）及稀疏多维网格最近邻插值、本地空间 `vertex_deltas` 叠加、动态 `drawOrder` 排序与 `multiplyColor` / `screenColor` 染色求值透传（不向子节点继承）、逐层顺序求值的父级变换链（`MeshNode`、`RotationDeformer` 含平移、`M×N WarpDeformer` 双线性 / Catmull-Rom 双三次插值及局部逆变换 `canvasToWarpLocal`）、**接缝 Glue 约束求解**与自动配对（`createAutoGluePairs`）、固定时间步长（`1/120s`）弹簧阻尼摆物理，以及无 Node 依赖的 13 层程序化演示立绘生成器（`@openrig/core/demo-raw` & `@openrig/core/demo`）。
 - **语义积木与一键展开 (`@openrig/modifiers`)**：内置 5 种语义修改器——`breath`（呼吸）、`blink`（眨眼）、`hair_sway`（发丝柔体物理飘动）、`head_parallax`（伪 2.5D 视线与微转头，支持 `mesh` 与 `rotation_deformer` 头部节点）与 `lip_sync`（张嘴/微笑口型与下颌联动），均支持实时 `compile` 与无损 `bakeModifier`（禁止对未启用的修改器执行 Bake）。
-- **WebGL2 渲染器与导出 (`@openrig/renderer-webgl`)**：统一预乘 Alpha 防黑边、`normal/multiply/screen/add` 混合、离屏 FBO 正/反遮罩（`clipTo`）、跨平台（Windows/macOS/Linux）Chrome/Edge 无头渲染 `renderContactSheet`（支持 `poseOverrides` 临时姿态覆盖）与单帧 `renderPoseFrame`；提供解耦的 `ParameterDriver` 实时驱动层（鼠标视线、Web Audio 麦克风口型及按需懒加载的 MediaPipe 摄像头面捕，平滑融合且失败自动回退）；一键导出带预设快切胶囊、驱动开关与重置按钮的独立网页/OBS（`?transparent=1`）或单文件 HTML 播放器。
+- **WebGL2 渲染器与导出 (`@openrig/renderer-webgl`)**：统一预乘 Alpha 防黑边、预乘安全 `u_multiplyColor` / `u_screenColor` 染色 Shader、MaxRects BSSF 纹理图集打包（含浏览器 1px 边缘外扩与超大贴图降级）、保序合批渲染与同遮罩 FBO 复用（`getLastFrameStats()`）、`normal/multiply/screen/add` 混合、离屏 FBO 正/反遮罩（`clipTo`）、跨平台（Windows/macOS/Linux）Chrome/Edge 无头渲染 `renderContactSheet` 与单帧 `renderPoseFrame`（支持 `useAtlas` 开关对比）；提供解耦的 `ParameterDriver` 实时驱动层（鼠标视线、Web Audio 麦克风口型及按需懒加载的 MediaPipe 摄像头面捕，平滑融合且失败自动回退）；一键导出带预设快切胶囊、驱动开关与重置按钮的独立网页/OBS（`?transparent=1`、支持 `?atlas=0/1`）或单文件 HTML 播放器。
 - **素材导入、自动绑定与识图辅助 (`@openrig/importers`)**：基于 `ag-psd`（纯 JS，零原生 C++ 依赖）解析分层 PSD（完整继承父图层组 `hidden`/`opacity` 与组作用域剪贴蒙版隔离，Node 与浏览器端共享 `@openrig/importers/psd-common`）与透明 PNG 文件夹（默认自动裁切透明边距并记录 `trimBox`），统一预置 11 项标准参数，导出带编号的 `labeled_overview.png`，并提供无 Node 依赖的中英日启发式自动绑定模块（`@openrig/importers/auto-rig`：`inferSemanticRole`、`suggestAutoRigOps`，支持幂等运行与剪贴附属层挂载）。
 - **CLI、Studio Server、MCP Server 与 Agent Skill**：
   - `openrig` CLI 提供 10 个子命令：`demo`（支持 `--raw` / `--auto-rig`）、`import`（支持 `--auto-rig`）、`inspect`、`validate`、`migrate`、`apply`、`bake`、`snapshot`、`export`、`studio`。
@@ -48,7 +48,7 @@ pnpm --filter @openrig/cli exec openrig export ./tmp-demo -o ./tmp-demo-player.h
 
 ## 路线图与规划
 
-当前基线已完成 **M0–M3**（**Next Up: M4**，`SCHEMA_VERSION = "0.3.0"`），轻量状态看板见 [PLAN.md](PLAN.md)，完整路线图与技术规格见 [docs/roadmap.md](docs/roadmap.md)：
+当前基线已完成 **M0–M4**（**Next Up: M5**，`SCHEMA_VERSION = "0.4.0"`），轻量状态看板见 [PLAN.md](PLAN.md)，完整路线图与技术规格见 [docs/roadmap.md](docs/roadmap.md)：
 
 - **M0 → M1**：清理 `@openrig/importers` 工作区链接、补齐 `--single-file` 离线导出与 `vite` 子路径 `base`（M0）；解耦 `ParameterDriver` 并接入浏览器懒加载面捕/音频驱动（M1）。
 - **M2**：修复 PSD 组内剪贴作用域、补全 `ParamAngleZ` / `ParamMouth*` / `ParamEyeBall*` 默认参数并增强自动绑定。

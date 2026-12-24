@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { OpenRigProject } from "@openrig/spec";
+import { RenderFrameStats } from "./renderer.js";
 
 export interface ContactSheetOptions {
   poses?: string[];
@@ -11,6 +12,7 @@ export interface ContactSheetOptions {
   tileWidth?: number;
   tileHeight?: number;
   cols?: number;
+  useAtlas?: boolean;
 }
 
 export interface RenderPoseFrameOptions {
@@ -21,6 +23,7 @@ export interface RenderPoseFrameOptions {
   height?: number;
   warmupFrames?: number;
   clearColor?: [number, number, number, number];
+  useAtlas?: boolean;
 }
 
 export const DEFAULT_POSES = [
@@ -114,11 +117,11 @@ function loadProjectAndAssets(projectDir: string): {
   return { project, assetUrls };
 }
 
-async function runHeadlessHtml(
+async function runHeadlessHtmlResult<T extends { dataUrl: string }>(
   html: string,
   viewport: { width: number; height: number },
   outputPath: string,
-): Promise<string> {
+): Promise<{ outputPath: string; result: T }> {
   const executablePath = findHostBrowserExecutable();
   const browser = await chromium.launch({
     executablePath,
@@ -137,14 +140,14 @@ async function runHeadlessHtml(
   try {
     const page = await browser.newPage({ viewport });
     await page.setContent(html, { waitUntil: "domcontentloaded" });
-    const dataUrl = await page.evaluate(async () => {
-      return await (window as unknown as { __RUN_SNAPSHOT__: () => Promise<string> }).__RUN_SNAPSHOT__();
+    const result = await page.evaluate(async () => {
+      return await (window as unknown as { __RUN_SNAPSHOT__: () => Promise<T> }).__RUN_SNAPSHOT__();
     });
-    const base64 = dataUrl.replace(/^data:image\/png;base64,/, "");
+    const base64 = result.dataUrl.replace(/^data:image\/png;base64,/, "");
     const absOut = resolve(outputPath);
     mkdirSync(dirname(absOut), { recursive: true });
     writeFileSync(absOut, Buffer.from(base64, "base64"));
-    return absOut;
+    return { outputPath: absOut, result };
   } finally {
     await browser.close();
   }
@@ -159,6 +162,7 @@ export async function renderPoseFrame(
   height: number;
   pose: string;
   params: Record<string, number>;
+  stats: RenderFrameStats;
 }> {
   const { project, assetUrls } = loadProjectAndAssets(projectDir);
   const poseLabel = options.pose ?? "custom";
@@ -172,6 +176,7 @@ export async function renderPoseFrame(
     options.warmupFrames ??
     (options.pose && (options.pose.includes("wind") || options.pose.includes("sway")) ? 45 : 0);
   const clearColor = options.clearColor ?? [0.09, 0.1, 0.13, 1];
+  const useAtlas = options.useAtlas ?? true;
 
   const bundleSrc = getBrowserBundleSource();
   const payload = JSON.stringify({
@@ -180,6 +185,7 @@ export async function renderPoseFrame(
     params,
     warmupFrames,
     clearColor,
+    useAtlas,
   }).replace(/</g, "\\u003c");
 
   const html = `<!doctype html>
@@ -195,17 +201,22 @@ export async function renderPoseFrame(
       const player = await window.OpenRigPlayer.createEmbeddedPlayer(glCanvas, {
         project: cfg.project,
         assetUrls: cfg.assetUrls,
+        useAtlas: cfg.useAtlas,
       });
       player.renderPose(cfg.params, cfg.warmupFrames, cfg.clearColor);
+      const stats = player.renderer.getLastFrameStats();
       player.renderer.dispose();
-      return glCanvas.toDataURL("image/png");
+      return { dataUrl: glCanvas.toDataURL("image/png"), stats };
     };
   </script>
 </body>
 </html>`;
 
-  const absOut = await runHeadlessHtml(html, { width, height }, options.outputPath);
-  return { outputPath: absOut, width, height, pose: poseLabel, params };
+  const { outputPath: absOut, result } = await runHeadlessHtmlResult<{
+    dataUrl: string;
+    stats: RenderFrameStats;
+  }>(html, { width, height }, options.outputPath);
+  return { outputPath: absOut, width, height, pose: poseLabel, params, stats: result.stats };
 }
 
 export async function renderContactSheet(
@@ -229,6 +240,7 @@ export async function renderContactSheet(
   const sheetH = rows * (tileH + headerH);
 
   const bundleSrc = getBrowserBundleSource();
+  const useAtlas = options.useAtlas ?? true;
   const payload = JSON.stringify({
     project,
     assetUrls,
@@ -241,6 +253,7 @@ export async function renderContactSheet(
     headerH,
     sheetW,
     sheetH,
+    useAtlas,
   }).replace(/</g, "\\u003c");
 
   const html = `<!doctype html>
@@ -262,6 +275,7 @@ export async function renderContactSheet(
       const player = await window.OpenRigPlayer.createEmbeddedPlayer(glCanvas, {
         project: cfg.project,
         assetUrls: cfg.assetUrls,
+        useAtlas: cfg.useAtlas,
       });
 
       for (let i = 0; i < cfg.poses.length; i++) {
@@ -297,12 +311,16 @@ export async function renderContactSheet(
       }
 
       player.renderer.dispose();
-      return sheet.toDataURL("image/png");
+      return { dataUrl: sheet.toDataURL("image/png") };
     };
   </script>
 </body>
 </html>`;
 
-  const absOut = await runHeadlessHtml(html, { width: sheetW, height: sheetH }, options.outputPath);
+  const { outputPath: absOut } = await runHeadlessHtmlResult<{ dataUrl: string }>(
+    html,
+    { width: sheetW, height: sheetH },
+    options.outputPath,
+  );
   return { outputPath: absOut, width: sheetW, height: sheetH, poses };
 }

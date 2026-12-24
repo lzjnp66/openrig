@@ -1,4 +1,7 @@
 import {
+  Color4,
+  DEFAULT_MULTIPLY_COLOR,
+  DEFAULT_SCREEN_COLOR,
   KeyformBinding,
   MeshNode,
   OpenRigProject,
@@ -31,6 +34,23 @@ function isVec2(v: unknown): v is Vec2 {
     typeof v[0] === "number" &&
     typeof v[1] === "number"
   );
+}
+
+function isColor4(v: unknown): v is Color4 {
+  return (
+    Array.isArray(v) &&
+    v.length === 4 &&
+    typeof v[0] === "number" &&
+    typeof v[1] === "number" &&
+    typeof v[2] === "number" &&
+    typeof v[3] === "number"
+  );
+}
+
+function clamp01(v: number): number {
+  if (v <= 0) return 0;
+  if (v >= 1) return 1;
+  return v;
 }
 
 function buildEvalStepMap(
@@ -81,6 +101,22 @@ function buildEvalStepMap(
       const vertexDeltas = Array.isArray(props?.vertex_deltas)
         ? (props.vertex_deltas as Vec2[])
         : null;
+      const baseMul = node.multiplyColor ?? DEFAULT_MULTIPLY_COLOR;
+      const kfMul = isColor4(props?.multiplyColor) ? props.multiplyColor : DEFAULT_MULTIPLY_COLOR;
+      const multiplyColor: Color4 = [
+        clamp01(baseMul[0] * kfMul[0]),
+        clamp01(baseMul[1] * kfMul[1]),
+        clamp01(baseMul[2] * kfMul[2]),
+        clamp01(baseMul[3] * kfMul[3]),
+      ];
+      const baseScr = node.screenColor ?? DEFAULT_SCREEN_COLOR;
+      const kfScr = isColor4(props?.screenColor) ? props.screenColor : DEFAULT_SCREEN_COLOR;
+      const screenColor: Color4 = [
+        clamp01(baseScr[0] + kfScr[0] - baseScr[0] * kfScr[0]),
+        clamp01(baseScr[1] + kfScr[1] - baseScr[1] * kfScr[1]),
+        clamp01(baseScr[2] + kfScr[2] - baseScr[2] * kfScr[2]),
+        clamp01(baseScr[3] + kfScr[3] - baseScr[3] * kfScr[3]),
+      ];
       evalStepMap.set(node.id, {
         type: "mesh",
         node,
@@ -94,6 +130,8 @@ function buildEvalStepMap(
         opacity: node.opacity * dOp,
         drawOrder: node.drawOrder + dDrawOrder,
         vertexDeltas,
+        multiplyColor,
+        screenColor,
       });
     }
   }
@@ -480,6 +518,8 @@ export class RigRuntime {
         opacity: Math.max(0, Math.min(1, ownStep.opacity * opacityMul)),
         visible: node.visible,
         blendMode: node.blendMode,
+        multiplyColor: ownStep.multiplyColor ?? [...DEFAULT_MULTIPLY_COLOR] as Color4,
+        screenColor: ownStep.screenColor ?? [...DEFAULT_SCREEN_COLOR] as Color4,
         clipTo: node.clipTo,
         vertices: vxOut,
         uvs: meshData.uvs,

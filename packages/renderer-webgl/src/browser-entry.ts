@@ -1,6 +1,7 @@
 import { RigRuntime } from "@openrig/core";
 import { getBuiltinModifierPlugins } from "@openrig/modifiers";
 import { OpenRigProject } from "@openrig/spec";
+import { packTextureAtlas, remapUvsToAtlas } from "./atlas.js";
 import {
   DriverBlender,
   MicLipSyncDriver,
@@ -16,6 +17,7 @@ export interface EmbeddedRigBootData {
   /** Asset ID -> data URL or relative URL */
   assetUrls: Record<string, string>;
   transparent?: boolean;
+  useAtlas?: boolean;
 }
 
 export interface LiveLoopHandle {
@@ -46,12 +48,13 @@ export async function createEmbeddedPlayer(
   const plugins = getBuiltinModifierPlugins();
   const runtime = new RigRuntime(data.project, plugins);
 
+  const loadedImages: Record<string, HTMLImageElement> = {};
   await Promise.all(
     Object.entries(data.assetUrls).map(async ([assetId, url]) => {
-      const img = await loadImage(url);
-      renderer.uploadTexture(assetId, img);
+      loadedImages[assetId] = await loadImage(url);
     }),
   );
+  renderer.uploadTextures(loadedImages, { useAtlas: data.useAtlas ?? true });
 
   return {
     runtime,
@@ -198,6 +201,8 @@ export async function createEmbeddedPlayer(
 (globalThis as Record<string, unknown>).OpenRigPlayer = {
   createEmbeddedPlayer,
   WebGL2RigRenderer,
+  packTextureAtlas,
+  remapUvsToAtlas,
   DriverBlender,
   MouseGazeDriver,
   MicLipSyncDriver,

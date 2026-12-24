@@ -1,4 +1,4 @@
-import { MeshNode, RotationDeformerNode, Vec2, WarpDeformerNode } from "@openrig/spec";
+import { Color4, MeshNode, RotationDeformerNode, Vec2, WarpDeformerNode } from "@openrig/spec";
 
 export interface EvaluatedRotationDeformer {
   type: "rotation_deformer";
@@ -25,6 +25,8 @@ export interface EvaluatedMeshTransform {
   opacity: number;
   drawOrder?: number;
   vertexDeltas?: Vec2[] | null;
+  multiplyColor?: Color4;
+  screenColor?: Color4;
 }
 
 export type EvaluatedDeformer = EvaluatedRotationDeformer | EvaluatedWarpDeformer;

@@ -136,15 +136,18 @@ describe("@openrig/spec", () => {
     expect(res.errors.some((e) => e.code === "WARP_CONTROL_COUNT_MISMATCH")).toBe(true);
   });
 
-  it("exposes v0.3 spec summary and migrates v0.1 and v0.2 projects losslessly", () => {
+  it("exposes v0.4 spec summary and migrates v0.1, v0.2, and v0.3 projects losslessly", () => {
     const summary = getSpecSummary();
     expect(summary.schemaVersion).toBe(SCHEMA_VERSION);
-    expect(summary.schemaVersion).toBe("0.3.0");
+    expect(summary.schemaVersion).toBe("0.4.0");
     expect(summary.keyformProperties).toContain("vertex_deltas");
     expect(summary.keyformProperties).toContain("drawOrder");
+    expect(summary.keyformProperties).toContain("multiplyColor");
+    expect(summary.keyformProperties).toContain("screenColor");
     expect(summary.keyformCurves).toContain("cubic_bezier");
-    expect(summary.modifierTypes).toContain("lip_sync");
     expect(summary.supportsGlue).toBe(true);
+    expect(summary.supportsTint).toBe(true);
+    expect(summary.modifierTypes).toContain("lip_sync");
 
     const v1Project: OpenRigProject = {
       schemaVersion: "0.1.0",
@@ -187,7 +190,7 @@ describe("@openrig/spec", () => {
     expect(validateProject(v1Project).ok).toBe(true);
 
     const migrated = migrateProject(v1Project);
-    expect(migrated.schemaVersion).toBe("0.3.0");
+    expect(migrated.schemaVersion).toBe("0.4.0");
     expect(migrated.glue).toEqual([]);
     expect(migrated).not.toBe(v1Project);
     expect(v1Project.schemaVersion).toBe("0.1.0");
@@ -233,7 +236,7 @@ describe("@openrig/spec", () => {
       presets: { look_right: { ParamAngleX: 30 } },
     };
     const migratedV2 = migrateProject(v2Project);
-    expect(migratedV2.schemaVersion).toBe("0.3.0");
+    expect(migratedV2.schemaVersion).toBe("0.4.0");
     expect(migratedV2.keyforms).toEqual(v2Project.keyforms);
     expect(migratedV2.modifiers).toEqual(v2Project.modifiers);
     expect(migratedV2.glue).toEqual(v2Project.glue);
@@ -241,6 +244,27 @@ describe("@openrig/spec", () => {
     expect(v2Project.schemaVersion).toBe("0.2.0");
     expect(migratedV2).not.toBe(v2Project);
     expect(validateProject(migratedV2).ok).toBe(true);
+
+    const v3Project: OpenRigProject = {
+      ...v2Project,
+      schemaVersion: "0.3.0",
+      keyforms: [
+        {
+          id: "kf_v3_do",
+          targetId: "head",
+          property: "drawOrder",
+          coords: { ParamAngleX: 30 },
+          value: 5,
+          curve: "ease_in_out",
+        },
+      ],
+    };
+    const migratedV3 = migrateProject(v3Project);
+    expect(migratedV3.schemaVersion).toBe("0.4.0");
+    expect(migratedV3.keyforms).toEqual(v3Project.keyforms);
+    expect(v3Project.schemaVersion).toBe("0.3.0");
+    expect(migratedV3).not.toBe(v3Project);
+    expect(validateProject(migratedV3).ok).toBe(true);
   });
 
   it("round-trips all 8 new v0.2 SceneOps via inverseOps", () => {
@@ -630,5 +654,113 @@ describe("@openrig/spec", () => {
     const curveRes = validateProject(badCurve);
     expect(curveRes.ok).toBe(false);
     expect(curveRes.errors.some((e) => e.code === "SCHEMA_INVALID")).toBe(true);
+  });
+
+  it("validates and round-trips M4 set_tint SceneOp and multiplyColor/screenColor keyforms", () => {
+    const base = makeBaseProject();
+    base.nodes.push({
+      id: "warp_m4",
+      type: "warp_deformer",
+      name: "Warp M4",
+      parentId: null,
+      bounds: { x: 0, y: 0, width: 100, height: 100 },
+      cols: 2,
+      rows: 2,
+      interpolation: "bilinear",
+      controlPoints: [
+        [0, 0],
+        [100, 0],
+        [0, 100],
+        [100, 100],
+      ],
+    });
+
+    const step1 = applyOperations(base, [
+      {
+        op: "set_tint",
+        nodeId: "head",
+        multiplyColor: [0.8, 0.7, 0.9, 1],
+        screenColor: [0.2, 0.05, 0.05, 0],
+      },
+      {
+        op: "set_keyform",
+        keyform: {
+          id: "kf_mul_tint",
+          targetId: "head",
+          property: "multiplyColor",
+          coords: { ParamAngleX: 30 },
+          value: [0.5, 0.6, 1, 1],
+        },
+      },
+      {
+        op: "set_keyform",
+        keyform: {
+          id: "kf_scr_tint",
+          targetId: "pupil",
+          property: "screenColor",
+          coords: { ParamAngleX: 30 },
+          value: [0.4, 0.1, 0.1, 0],
+        },
+      },
+    ]);
+    expect(step1.warnings).toHaveLength(0);
+    expect(validateProject(step1.project).ok).toBe(true);
+    const head1 = step1.project.nodes[0];
+    expect(head1.type === "mesh" && head1.multiplyColor).toEqual([0.8, 0.7, 0.9, 1]);
+    expect(head1.type === "mesh" && head1.screenColor).toEqual([0.2, 0.05, 0.05, 0]);
+
+    // Update then clear tint and round-trip back to base (undefined fields removed)
+    const step2 = applyOperations(step1.project, [
+      {
+        op: "set_tint",
+        nodeId: "head",
+        multiplyColor: [1, 0.9, 0.9, 0.8],
+        screenColor: null,
+      },
+    ]);
+    const head2 = step2.project.nodes[0];
+    expect(head2.type === "mesh" && head2.multiplyColor).toEqual([1, 0.9, 0.9, 0.8]);
+    expect(head2.type === "mesh" && head2.screenColor).toBeUndefined();
+
+    const undone2 = applyOperations(step2.project, step2.inverseOps);
+    expect(undone2.project).toEqual(step1.project);
+    const undone1 = applyOperations(undone2.project, step1.inverseOps);
+    expect(undone1.project).toEqual(base);
+
+    // Reject type mismatch and non-mesh target
+    const bad = structuredClone(base);
+    bad.keyforms.push(
+      {
+        id: "kf_tint_type",
+        targetId: "head",
+        property: "multiplyColor",
+        coords: { ParamAngleX: 0 },
+        value: [1, 2],
+      },
+      {
+        id: "kf_tint_target",
+        targetId: "warp_m4",
+        property: "screenColor",
+        coords: { ParamAngleX: 0 },
+        value: [0.5, 0.5, 0.5, 1],
+      },
+    );
+    const badRes = validateProject(bad);
+    expect(badRes.ok).toBe(false);
+    expect(badRes.errors.some((e) => e.code === "KEYFORM_VALUE_TYPE_MISMATCH")).toBe(true);
+    expect(badRes.errors.some((e) => e.code === "KEYFORM_INVALID_TARGET")).toBe(true);
+
+    // Reject out-of-range channel (> 1) via schema
+    const outOfRange = structuredClone(base) as unknown as { keyforms: unknown[] };
+    outOfRange.keyforms.push({
+      id: "kf_tint_oor",
+      targetId: "head",
+      property: "multiplyColor",
+      coords: { ParamAngleX: 0 },
+      value: [1.5, 0, 0, 1],
+    });
+    const oorRes = validateProject(outOfRange);
+    expect(oorRes.ok).toBe(false);
+    expect(oorRes.errors.some((e) => e.code === "SCHEMA_INVALID")).toBe(true);
   });
 });

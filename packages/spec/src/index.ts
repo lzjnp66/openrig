@@ -22,8 +22,11 @@ export function getSpecSummary() {
       "warp_deltas",
       "vertex_deltas",
       "drawOrder",
+      "multiplyColor",
+      "screenColor",
     ],
     keyformCurves: ["linear", "ease_in", "ease_out", "ease_in_out", "step", "cubic_bezier"],
     supportsGlue: true,
+    supportsTint: true,
   };
 }

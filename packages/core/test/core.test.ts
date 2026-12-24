@@ -921,4 +921,113 @@ describe("@openrig/core", () => {
     ];
     expect(evaluateKeyforms(sparse2D, { X: 0, Y: 1 }).get("n")?.rotation).toBeCloseTo(15, 4);
   });
+
+  it("evaluates and synthesizes multiplyColor and screenColor without inheriting tints to child meshes", () => {
+    const project = makeBaseProject({
+      parameters: [
+        { id: "ParamBlush", name: "Blush", min: 0, max: 1, default: 0 },
+        { id: "ParamShade", name: "Shade", min: 0, max: 1, default: 0 },
+      ],
+      nodes: [
+        {
+          id: "head",
+          type: "mesh",
+          name: "Head",
+          parentId: null,
+          assetId: "a1",
+          position: [0, 0],
+          pivot: [0.5, 0.5],
+          rotation: 0,
+          scale: [1, 1],
+          zDepth: 0,
+          drawOrder: 1,
+          opacity: 1,
+          visible: true,
+          blendMode: "normal",
+          multiplyColor: [0.8, 0.8, 1, 1],
+          screenColor: [0.2, 0, 0, 0],
+          meshSpec: { kind: "grid", cols: 1, rows: 1 },
+        },
+        {
+          id: "eye_white",
+          type: "mesh",
+          name: "Eye White",
+          parentId: "head",
+          assetId: "a2",
+          position: [10, 10],
+          pivot: [0.5, 0.5],
+          rotation: 0,
+          scale: [1, 1],
+          zDepth: 0.2,
+          drawOrder: 2,
+          opacity: 1,
+          visible: true,
+          blendMode: "normal",
+          meshSpec: { kind: "grid", cols: 1, rows: 1 },
+        },
+      ],
+      keyforms: [
+        { id: "hm_0", targetId: "head", property: "multiplyColor", coords: { ParamShade: 0 }, value: [1, 1, 1, 1] },
+        { id: "hm_1", targetId: "head", property: "multiplyColor", coords: { ParamShade: 1 }, value: [0.5, 0.5, 1, 1] },
+        { id: "hs_0", targetId: "head", property: "screenColor", coords: { ParamBlush: 0 }, value: [0, 0, 0, 0] },
+        { id: "hs_1", targetId: "head", property: "screenColor", coords: { ParamBlush: 1 }, value: [0.5, 0.1, 0.1, 0] },
+        // Independent axis for multiplyColor composition
+        { id: "hmb_0", targetId: "head", property: "multiplyColor", coords: { ParamBlush: 0 }, value: [1, 1, 1, 1] },
+        { id: "hmb_1", targetId: "head", property: "multiplyColor", coords: { ParamBlush: 1 }, value: [1, 0.8, 0.8, 1] },
+      ],
+    });
+
+    const rt = new RigRuntime(project);
+    const fMid = rt.step(0, { ParamShade: 0.5, ParamBlush: 1 });
+    const head = fMid.meshes.find((m) => m.nodeId === "head")!;
+    const eye = fMid.meshes.find((m) => m.nodeId === "eye_white")!;
+
+    // Node multiplyColor [0.8, 0.8, 1, 1] * shade(0.5)=[0.75, 0.75, 1, 1] * blush(1)=[1, 0.8, 0.8, 1]
+    expect(head.multiplyColor[0]).toBeCloseTo(0.6, 5);
+    expect(head.multiplyColor[1]).toBeCloseTo(0.48, 5);
+    expect(head.multiplyColor[2]).toBeCloseTo(0.8, 5);
+    expect(head.multiplyColor[3]).toBeCloseTo(1, 5);
+
+    // Node screenColor [0.2, 0, 0, 0] screened with [0.5, 0.1, 0.1, 0]: r = 0.2 + 0.5 - 0.1 = 0.6
+    expect(head.screenColor[0]).toBeCloseTo(0.6, 5);
+    expect(head.screenColor[1]).toBeCloseTo(0.1, 5);
+    expect(head.screenColor[2]).toBeCloseTo(0.1, 5);
+    expect(head.screenColor[3]).toBeCloseTo(0, 5);
+
+    // Child mesh MUST keep default untinted colors (no tint inheritance down parentId)
+    expect(eye.multiplyColor).toEqual([1, 1, 1, 1]);
+    expect(eye.screenColor).toEqual([0, 0, 0, 0]);
+
+    // 2D corner synthesis on multiplyColor and screenColor
+    const synthProj = makeBaseProject({
+      parameters: [
+        { id: "ParamAngleX", name: "X", min: -30, max: 30, default: 0 },
+        { id: "ParamAngleY", name: "Y", min: -30, max: 30, default: 0 },
+      ],
+      keyforms: [
+        { id: "mx", targetId: "head", property: "multiplyColor", coords: { ParamAngleX: 30 }, value: [0.5, 1, 1, 1] },
+        { id: "my", targetId: "head", property: "multiplyColor", coords: { ParamAngleY: 30 }, value: [0.8, 0.5, 1, 1] },
+        { id: "sx", targetId: "head", property: "screenColor", coords: { ParamAngleX: 30 }, value: [0.4, 0, 0, 0] },
+        { id: "sy", targetId: "head", property: "screenColor", coords: { ParamAngleY: 30 }, value: [0.3, 0.2, 0, 0] },
+      ],
+    });
+    const mOps = buildCornerSynthesisOps(synthProj, {
+      targetId: "head",
+      property: "multiplyColor",
+      paramX: "ParamAngleX",
+      paramY: "ParamAngleY",
+    });
+    const sOps = buildCornerSynthesisOps(synthProj, {
+      targetId: "head",
+      property: "screenColor",
+      paramX: "ParamAngleX",
+      paramY: "ParamAngleY",
+    });
+    const synthesized = applyOperations(synthProj, [...mOps, ...sOps]).project;
+    const corner = evaluateKeyforms(synthesized.keyforms, { ParamAngleX: 30, ParamAngleY: 30 }).get("head")!;
+    expect((corner.multiplyColor as number[])[0]).toBeCloseTo(0.4, 5);
+    expect((corner.multiplyColor as number[])[1]).toBeCloseTo(0.5, 5);
+    expect((corner.screenColor as number[])[0]).toBeCloseTo(0.7, 5);
+    expect((corner.screenColor as number[])[1]).toBeCloseTo(0.2, 5);
+  });
 });

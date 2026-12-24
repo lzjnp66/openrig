@@ -1,4 +1,5 @@
 import {
+  Color4,
   KeyformBinding,
   OpenRigProject,
   ParameterDef,
@@ -27,6 +28,8 @@ export interface EvaluatedMesh {
   opacity: number;
   visible: boolean;
   blendMode: "normal" | "multiply" | "screen" | "add";
+  multiplyColor: Color4;
+  screenColor: Color4;
   clipTo?: { targetIds: string[]; inverted?: boolean };
   /** Canvas-space deformed vertices [x0, y0, x1, y1, ...] */
   vertices: Float32Array;

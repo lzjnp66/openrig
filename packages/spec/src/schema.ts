@@ -1,12 +1,23 @@
 import { z } from "zod";
 
-export const SCHEMA_VERSION = "0.3.0" as const;
+export const SCHEMA_VERSION = "0.4.0" as const;
 
 export const Vec2Schema = z.tuple([z.number(), z.number()]);
 export type Vec2 = z.infer<typeof Vec2Schema>;
 
 export const TrimBoxSchema = z.tuple([z.number(), z.number(), z.number(), z.number()]);
 export type TrimBox = z.infer<typeof TrimBoxSchema>;
+
+export const Color4Schema = z.tuple([
+  z.number().finite().min(0).max(1),
+  z.number().finite().min(0).max(1),
+  z.number().finite().min(0).max(1),
+  z.number().finite().min(0).max(1),
+]);
+export type Color4 = z.infer<typeof Color4Schema>;
+
+export const DEFAULT_MULTIPLY_COLOR: Color4 = [1, 1, 1, 1];
+export const DEFAULT_SCREEN_COLOR: Color4 = [0, 0, 0, 0];
 
 export const SemanticRoleSchema = z.enum([
   "bg",
@@ -98,6 +109,8 @@ export const MeshNodeSchema = z.object({
   opacity: z.number().min(0).max(1).default(1),
   visible: z.boolean().default(true),
   blendMode: BlendModeSchema.default("normal"),
+  multiplyColor: Color4Schema.optional(),
+  screenColor: Color4Schema.optional(),
   clipTo: ClipRefSchema.optional(),
   meshSpec: MeshSpecSchema,
 });
@@ -145,7 +158,8 @@ export type SceneNode = z.infer<typeof SceneNodeSchema>;
 /**
  * Keyform target property.
  * Additive offsets: position, rotation, drawOrder, warp_deltas, vertex_deltas.
- * Multiplicative factors: scale, opacity.
+ * Multiplicative factors: scale, opacity, multiplyColor.
+ * Screen blend composition: screenColor (a + b - a * b).
  */
 export const KeyformPropertySchema = z.enum([
   "position",
@@ -155,12 +169,15 @@ export const KeyformPropertySchema = z.enum([
   "warp_deltas",
   "vertex_deltas",
   "drawOrder",
+  "multiplyColor",
+  "screenColor",
 ]);
 export type KeyformProperty = z.infer<typeof KeyformPropertySchema>;
 
 export const KeyformValueSchema = z.union([
   z.number(),
   Vec2Schema,
+  Color4Schema,
   z.array(Vec2Schema),
 ]);
 export type KeyformValue = z.infer<typeof KeyformValueSchema>;
@@ -311,7 +328,7 @@ export const PhysicsRigDefSchema = z.object({
 export type PhysicsRigDef = z.infer<typeof PhysicsRigDefSchema>;
 
 export const OpenRigProjectSchema = z.object({
-  schemaVersion: z.enum(["0.1.0", "0.2.0", "0.3.0"]),
+  schemaVersion: z.enum(["0.1.0", "0.2.0", "0.3.0", "0.4.0"]),
   meta: z.object({
     name: z.string().min(1),
     author: z.string().optional(),

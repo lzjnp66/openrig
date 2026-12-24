@@ -3,6 +3,7 @@ import {
   AssetDefSchema,
   BlendModeSchema,
   ClipRefSchema,
+  Color4Schema,
   GlueConstraintSchema,
   KeyformBindingSchema,
   MeshSpecSchema,
@@ -139,6 +140,12 @@ export const SceneOpSchema = z.discriminatedUnion("op", [
     op: z.literal("set_blend_mode"),
     nodeId: z.string().min(1),
     blendMode: BlendModeSchema,
+  }),
+  z.object({
+    op: z.literal("set_tint"),
+    nodeId: z.string().min(1),
+    multiplyColor: Color4Schema.nullable().optional(),
+    screenColor: Color4Schema.nullable().optional(),
   }),
   z.object({
     op: z.literal("set_warp_points"),
@@ -500,6 +507,35 @@ export function applyOperations(
         const prev = node.blendMode;
         node.blendMode = op.blendMode;
         inverseOps.push({ op: "set_blend_mode", nodeId: op.nodeId, blendMode: prev });
+        break;
+      }
+      case "set_tint": {
+        const node = findNode(project.nodes, op.nodeId);
+        if (!node || node.type !== "mesh") {
+          warnings.push(`Mesh node not found for set_tint: ${op.nodeId}`);
+          break;
+        }
+        const inv: Extract<SceneOp, { op: "set_tint" }> = {
+          op: "set_tint",
+          nodeId: op.nodeId,
+        };
+        if ("multiplyColor" in op) {
+          inv.multiplyColor = node.multiplyColor ? ([...node.multiplyColor] as [number, number, number, number]) : null;
+          if (op.multiplyColor === null || op.multiplyColor === undefined) {
+            delete node.multiplyColor;
+          } else {
+            node.multiplyColor = [...op.multiplyColor] as [number, number, number, number];
+          }
+        }
+        if ("screenColor" in op) {
+          inv.screenColor = node.screenColor ? ([...node.screenColor] as [number, number, number, number]) : null;
+          if (op.screenColor === null || op.screenColor === undefined) {
+            delete node.screenColor;
+          } else {
+            node.screenColor = [...op.screenColor] as [number, number, number, number];
+          }
+        }
+        inverseOps.push(inv);
         break;
       }
       case "set_warp_points": {

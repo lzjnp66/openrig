@@ -1,5 +1,8 @@
 import {
+  Color4,
   CubicBezierCurve,
+  DEFAULT_MULTIPLY_COLOR,
+  DEFAULT_SCREEN_COLOR,
   KeyformBinding,
   KeyformCurve,
   KeyformCurvePreset,
@@ -89,14 +92,6 @@ export function evaluateCurve(t: number, curve?: KeyformCurve): number {
   return evaluateCubicBezier(t, curve);
 }
 
-function cloneValue(val: KeyformValue): KeyformValue {
-  if (typeof val === "number") return val;
-  if (val.length === 2 && typeof val[0] === "number" && typeof val[1] === "number") {
-    return [val[0], val[1]];
-  }
-  return (val as Vec2[]).map((pt): Vec2 => [pt[0], pt[1]]);
-}
-
 function isVec2(val: KeyformValue): val is Vec2 {
   return (
     Array.isArray(val) &&
@@ -106,12 +101,44 @@ function isVec2(val: KeyformValue): val is Vec2 {
   );
 }
 
+function isColor4(val: KeyformValue): val is Color4 {
+  return (
+    Array.isArray(val) &&
+    val.length === 4 &&
+    typeof val[0] === "number" &&
+    typeof val[1] === "number" &&
+    typeof val[2] === "number" &&
+    typeof val[3] === "number"
+  );
+}
+
+function clamp01(v: number): number {
+  if (v <= 0) return 0;
+  if (v >= 1) return 1;
+  return v;
+}
+
+function cloneValue(val: KeyformValue): KeyformValue {
+  if (typeof val === "number") return val;
+  if (isVec2(val)) return [val[0], val[1]];
+  if (isColor4(val)) return [val[0], val[1], val[2], val[3]];
+  return (val as Vec2[]).map((pt): Vec2 => [pt[0], pt[1]]);
+}
+
 function lerpValue(a: KeyformValue, b: KeyformValue, t: number): KeyformValue {
   if (typeof a === "number" && typeof b === "number") {
     return a + (b - a) * t;
   }
   if (isVec2(a) && isVec2(b)) {
     return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  }
+  if (isColor4(a) && isColor4(b)) {
+    return [
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+      a[3] + (b[3] - a[3]) * t,
+    ];
   }
   if (Array.isArray(a) && Array.isArray(b)) {
     const arrA = a as Vec2[];
@@ -278,6 +305,17 @@ function combinePropertyValues(
   if (property === "scale" && isVec2(a) && isVec2(b)) {
     return [a[0] * b[0], a[1] * b[1]];
   }
+  if (property === "multiplyColor" && isColor4(a) && isColor4(b)) {
+    return [a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]];
+  }
+  if (property === "screenColor" && isColor4(a) && isColor4(b)) {
+    return [
+      clamp01(a[0] + b[0] - a[0] * b[0]),
+      clamp01(a[1] + b[1] - a[1] * b[1]),
+      clamp01(a[2] + b[2] - a[2] * b[2]),
+      clamp01(a[3] + b[3] - a[3] * b[3]),
+    ];
+  }
   if (property === "opacity" && typeof a === "number" && typeof b === "number") {
     return a * b;
   }
@@ -381,6 +419,8 @@ function defaultIdentityForProperty(
   if (property === "opacity") return 1;
   if (property === "position") return [0, 0];
   if (property === "scale") return [1, 1];
+  if (property === "multiplyColor") return [...DEFAULT_MULTIPLY_COLOR] as Color4;
+  if (property === "screenColor") return [...DEFAULT_SCREEN_COLOR] as Color4;
   if (property === "warp_deltas" || property === "vertex_deltas") {
     const len = Array.isArray(sample) ? sample.length : 0;
     const out: Vec2[] = [];
@@ -468,6 +508,35 @@ function synthesizeCornerFromLattice(
         out[1] *= Math.abs(c[1]) < 1e-8 ? pt[1] : pt[1] / c[1];
       }
       return out;
+    }
+    if (property === "multiplyColor") {
+      const c: Color4 = isColor4(vc) ? vc : DEFAULT_MULTIPLY_COLOR;
+      const out: Color4 = [
+        Math.abs(c[0]) < 1e-8 ? 1 : c[0],
+        Math.abs(c[1]) < 1e-8 ? 1 : c[1],
+        Math.abs(c[2]) < 1e-8 ? 1 : c[2],
+        Math.abs(c[3]) < 1e-8 ? 1 : c[3],
+      ];
+      for (const idx of diffAxes) {
+        const v = getAxisVal(idx);
+        const col: Color4 = isColor4(v) ? v : c;
+        for (let comp = 0; comp < 4; comp++) {
+          out[comp] *= Math.abs(c[comp]) < 1e-8 ? col[comp] : col[comp] / c[comp];
+        }
+      }
+      return [clamp01(out[0]), clamp01(out[1]), clamp01(out[2]), clamp01(out[3])];
+    }
+    if (property === "screenColor") {
+      const c: Color4 = isColor4(vc) ? vc : DEFAULT_SCREEN_COLOR;
+      const out: Color4 = [c[0], c[1], c[2], c[3]];
+      for (const idx of diffAxes) {
+        const v = getAxisVal(idx);
+        const col: Color4 = isColor4(v) ? v : c;
+        for (let comp = 0; comp < 4; comp++) {
+          out[comp] += col[comp] - c[comp];
+        }
+      }
+      return [clamp01(out[0]), clamp01(out[1]), clamp01(out[2]), clamp01(out[3])];
     }
     if (property === "warp_deltas" || property === "vertex_deltas") {
       const arrC = Array.isArray(vc) ? (vc as Vec2[]) : [];
@@ -598,6 +667,52 @@ function synthesizeCornerFromLattice(
       }
     }
     return out;
+  }
+
+  if (property === "multiplyColor") {
+    const c: Color4 = isColor4(vc) ? vc : DEFAULT_MULTIPLY_COLOR;
+    const out: Color4 = [1, 1, 1, 1];
+    for (let comp = 0; comp < 4; comp++) {
+      let prod = 1;
+      let zeroDenom = false;
+      for (const entry of subsets) {
+        const col: Color4 = isColor4(entry.val) ? entry.val : c;
+        const v = col[comp];
+        if (entry.sign < 0) {
+          if (Math.abs(v) < 1e-8) {
+            zeroDenom = true;
+            break;
+          }
+          prod /= v;
+        } else {
+          prod *= v;
+        }
+      }
+      if (zeroDenom) {
+        let fb = 1;
+        for (const idx of diffAxes) {
+          const v = getAxisVal(idx);
+          const col: Color4 = isColor4(v) ? v : c;
+          fb *= col[comp];
+        }
+        out[comp] = clamp01(fb);
+      } else {
+        out[comp] = clamp01(prod);
+      }
+    }
+    return out;
+  }
+
+  if (property === "screenColor") {
+    const c: Color4 = isColor4(vc) ? vc : DEFAULT_SCREEN_COLOR;
+    const out: Color4 = [0, 0, 0, 0];
+    for (const entry of subsets) {
+      const col: Color4 = isColor4(entry.val) ? entry.val : c;
+      for (let comp = 0; comp < 4; comp++) {
+        out[comp] += entry.sign * col[comp];
+      }
+    }
+    return [clamp01(out[0]), clamp01(out[1]), clamp01(out[2]), clamp01(out[3])];
   }
 
   if (property === "warp_deltas" || property === "vertex_deltas") {
