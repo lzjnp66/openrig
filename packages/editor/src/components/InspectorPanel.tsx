@@ -1,6 +1,17 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
+  evaluateCurve,
+  getMeshVertexCount,
+  KEYFORM_CURVE_PRESETS,
+} from "@openrig/core";
+import {
+  Color4,
+  CubicBezierCurve,
+  DEFAULT_MULTIPLY_COLOR,
+  DEFAULT_SCREEN_COLOR,
   KeyformBinding,
+  KeyformCurve,
+  KeyformCurvePreset,
   KeyformProperty,
   KeyformValue,
   MeshNode,
@@ -9,6 +20,249 @@ import {
   Vec2,
 } from "@openrig/spec";
 import { useEditorStore } from "../store/editorStore.js";
+
+function toHexByte(v: number): string {
+  return Math.max(0, Math.min(255, Math.round(v * 255)))
+    .toString(16)
+    .padStart(2, "0");
+}
+
+function color4ToHex(c: Color4): string {
+  return `#${toHexByte(c[0])}${toHexByte(c[1])}${toHexByte(c[2])}`;
+}
+
+function hexToRgb01(hex: string): [number, number, number] {
+  const clean = hex.replace(/^#/, "");
+  if (clean.length !== 6) return [1, 1, 1];
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return [1, 1, 1];
+  return [
+    Math.round((r / 255) * 1000) / 1000,
+    Math.round((g / 255) * 1000) / 1000,
+    Math.round((b / 255) * 1000) / 1000,
+  ];
+}
+
+function isNonDefaultColor(c: Color4 | undefined, def: Color4): boolean {
+  if (!c) return false;
+  return c.some((v, i) => Math.abs(v - def[i]) > 1e-3);
+}
+
+function curveBadgeLabel(curve?: KeyformCurve): string | null {
+  if (!curve || curve === "linear") return null;
+  if (typeof curve === "string") return curve;
+  return "bezier";
+}
+
+function KeyformCurveEditor({
+  curve,
+  onChange,
+  onCommitEnd,
+  txKey,
+}: {
+  curve?: KeyformCurve;
+  onChange: (next: KeyformCurve | undefined, transactionKey?: string) => void;
+  onCommitEnd: () => void;
+  txKey: string;
+}) {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const dragHandleRef = useRef<1 | 2 | null>(null);
+
+  const modeValue = Array.isArray(curve)
+    ? "custom"
+    : (curve ?? "linear");
+
+  const activeBezier: CubicBezierCurve | null = Array.isArray(curve)
+    ? curve
+    : curve && curve !== "linear" && curve !== "step"
+      ? KEYFORM_CURVE_PRESETS[curve]
+      : null;
+
+  const plotX0 = 16;
+  const plotW = 108;
+  const plotY0 = 80;
+  const plotH = 60;
+  const px = (x: number) => plotX0 + x * plotW;
+  const py = (y: number) => Math.max(4, Math.min(96, plotY0 - y * plotH));
+
+  const samples: string[] = [];
+  for (let i = 0; i <= 24; i++) {
+    const t = i / 24;
+    const y = evaluateCurve(t, curve);
+    samples.push(`${px(t).toFixed(1)},${py(y).toFixed(1)}`);
+  }
+
+  const updateFromPointer = (clientX: number, clientY: number, handle: 1 | 2) => {
+    const svg = svgRef.current;
+    if (!svg || !activeBezier) return;
+    const rect = svg.getBoundingClientRect();
+    const sx = ((clientX - rect.left) / Math.max(1, rect.width)) * 140;
+    const sy = ((clientY - rect.top) / Math.max(1, rect.height)) * 100;
+    const nx = Math.max(0, Math.min(1, (sx - plotX0) / plotW));
+    const ny = Math.max(-0.5, Math.min(1.5, (plotY0 - sy) / plotH));
+    const rx = Math.round(nx * 100) / 100;
+    const ry = Math.round(ny * 100) / 100;
+    const next: CubicBezierCurve =
+      handle === 1
+        ? [rx, ry, activeBezier[2], activeBezier[3]]
+        : [activeBezier[0], activeBezier[1], rx, ry];
+    onChange(next, txKey);
+  };
+
+  return (
+    <div className="space-y-1.5 rounded border border-[#2e333d] bg-[#14171c] p-1.5">
+      <div className="flex items-center justify-between gap-1 text-[10px]">
+        <span className="text-[#8f98a8]">插值曲线</span>
+        <select
+          className="well-control rounded px-1 py-0.5 text-[10px]"
+          value={modeValue}
+          onChange={(e) => {
+            const v = e.target.value;
+            if (v === "linear") onChange(undefined);
+            else if (v === "custom") {
+              onChange(activeBezier ? [...activeBezier] : [0.25, 0.1, 0.25, 1]);
+            } else {
+              onChange(v as KeyformCurvePreset);
+            }
+          }}
+        >
+          <option value="linear">linear</option>
+          <option value="ease_in">ease_in</option>
+          <option value="ease_out">ease_out</option>
+          <option value="ease_in_out">ease_in_out</option>
+          <option value="step">step</option>
+          <option value="custom">custom (bezier)</option>
+        </select>
+      </div>
+
+      <svg
+        ref={svgRef}
+        viewBox="0 0 140 100"
+        className="h-24 w-full rounded border border-[#262b33] bg-[#0f1216] touch-none"
+        onPointerMove={(e) => {
+          if (dragHandleRef.current) {
+            updateFromPointer(e.clientX, e.clientY, dragHandleRef.current);
+          }
+        }}
+        onPointerUp={() => {
+          if (dragHandleRef.current) {
+            dragHandleRef.current = null;
+            onCommitEnd();
+          }
+        }}
+        onPointerCancel={() => {
+          if (dragHandleRef.current) {
+            dragHandleRef.current = null;
+            onCommitEnd();
+          }
+        }}
+      >
+        <rect
+          x={plotX0}
+          y={plotY0 - plotH}
+          width={plotW}
+          height={plotH}
+          fill="none"
+          stroke="#262b33"
+          strokeWidth={1}
+        />
+        <line
+          x1={px(0)}
+          y1={py(0)}
+          x2={px(1)}
+          y2={py(1)}
+          stroke="#2e333d"
+          strokeDasharray="3 3"
+          strokeWidth={1}
+        />
+        <polyline
+          fill="none"
+          stroke="#38bdf8"
+          strokeWidth={2}
+          points={samples.join(" ")}
+        />
+        {activeBezier && (
+          <>
+            <line
+              x1={px(0)}
+              y1={py(0)}
+              x2={px(activeBezier[0])}
+              y2={py(activeBezier[1])}
+              stroke="#f59e0b"
+              strokeOpacity={0.65}
+              strokeWidth={1}
+            />
+            <line
+              x1={px(1)}
+              y1={py(1)}
+              x2={px(activeBezier[2])}
+              y2={py(activeBezier[3])}
+              stroke="#f59e0b"
+              strokeOpacity={0.65}
+              strokeWidth={1}
+            />
+            <circle
+              cx={px(activeBezier[0])}
+              cy={py(activeBezier[1])}
+              r={5}
+              fill="#f59e0b"
+              stroke="#0c1117"
+              strokeWidth={1.2}
+              className="cursor-grab"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                dragHandleRef.current = 1;
+                svgRef.current?.setPointerCapture(e.pointerId);
+              }}
+            />
+            <circle
+              cx={px(activeBezier[2])}
+              cy={py(activeBezier[3])}
+              r={5}
+              fill="#f59e0b"
+              stroke="#0c1117"
+              strokeWidth={1.2}
+              className="cursor-grab"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                dragHandleRef.current = 2;
+                svgRef.current?.setPointerCapture(e.pointerId);
+              }}
+            />
+          </>
+        )}
+      </svg>
+
+      {activeBezier && (
+        <div className="grid grid-cols-4 gap-1 text-[10px]">
+          {(["x1", "y1", "x2", "y2"] as const).map((label, idx) => (
+            <label key={label} className="space-y-0.5">
+              <span className="text-[9px] text-[#8f98a8]">{label}</span>
+              <input
+                type="number"
+                step={0.05}
+                min={idx === 0 || idx === 2 ? 0 : -0.5}
+                max={idx === 0 || idx === 2 ? 1 : 1.5}
+                className="well-control w-full rounded px-1 py-0.5 tabular-nums"
+                value={activeBezier[idx]}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (!Number.isFinite(val)) return;
+                  const next: CubicBezierCurve = [...activeBezier] as CubicBezierCurve;
+                  next[idx] = val;
+                  onChange(next, txKey);
+                }}
+                onBlur={onCommitEnd}
+              />
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 const MODIFIER_LABELS: Record<SmartModifier["type"], string> = {
   breath: "呼吸起伏",
@@ -119,6 +373,8 @@ export function InspectorPanel() {
   const [synthProp, setSynthProp] = useState<KeyformProperty>("position");
   const [synthParamX, setSynthParamX] = useState("ParamAngleX");
   const [synthParamY, setSynthParamY] = useState("ParamAngleY");
+  const [synthParamZ, setSynthParamZ] = useState("");
+  const [expandedKfId, setExpandedKfId] = useState<string | null>(null);
 
   const [glueMeshA, setGlueMeshA] = useState("");
   const [glueMeshB, setGlueMeshB] = useState("");
@@ -128,11 +384,16 @@ export function InspectorPanel() {
   const selectedId = useEditorStore((s) => s.selectedNodeId);
   const mode = useEditorStore((s) => s.mode);
   const showWireframe = useEditorStore((s) => s.showWireframe);
+  const vertexEditMode = useEditorStore((s) => s.vertexEditMode);
+  const selectedVertexIndices = useEditorStore((s) => s.selectedVertexIndices);
   const paramOverrides = useEditorStore((s) => s.paramOverrides);
   const commitOps = useEditorStore((s) => s.commitOps);
   const endTransaction = useEditorStore((s) => s.endTransaction);
   const bake = useEditorStore((s) => s.bake);
   const setShowWireframe = useEditorStore((s) => s.setShowWireframe);
+  const setVertexEditMode = useEditorStore((s) => s.setVertexEditMode);
+  const resetSelectedVertexDeltas = useEditorStore((s) => s.resetSelectedVertexDeltas);
+  const setNodeTint = useEditorStore((s) => s.setNodeTint);
   const setParamOverride = useEditorStore((s) => s.setParamOverride);
   const addParameter = useEditorStore((s) => s.addParameter);
   const removeParameter = useEditorStore((s) => s.removeParameter);
@@ -140,7 +401,10 @@ export function InspectorPanel() {
   const removeModifier = useEditorStore((s) => s.removeModifier);
   const recordKeyform = useEditorStore((s) => s.recordKeyform);
   const deleteKeyform = useEditorStore((s) => s.deleteKeyform);
+  const updateKeyformCurve = useEditorStore((s) => s.updateKeyformCurve);
+  const updateKeyformValue = useEditorStore((s) => s.updateKeyformValue);
   const synthesizeCorners = useEditorStore((s) => s.synthesizeCorners);
+  const synthesizeMultiAxisCorners = useEditorStore((s) => s.synthesizeMultiAxisCorners);
   const createAutoGlue = useEditorStore((s) => s.createAutoGlue);
   const removeGlue = useEditorStore((s) => s.removeGlue);
   const regenerateContourMesh = useEditorStore((s) => s.regenerateContourMesh);
@@ -945,6 +1209,105 @@ export function InspectorPanel() {
             />
           </label>
 
+          {(() => {
+            const mul: Color4 = selected.multiplyColor ?? DEFAULT_MULTIPLY_COLOR;
+            const scr: Color4 = selected.screenColor ?? DEFAULT_SCREEN_COLOR;
+            const hasMul = isNonDefaultColor(selected.multiplyColor, DEFAULT_MULTIPLY_COLOR);
+            const hasScr = isNonDefaultColor(selected.screenColor, DEFAULT_SCREEN_COLOR);
+            return (
+              <div className="space-y-1.5 rounded border border-[#2e333d] bg-[#171a1f] p-2 text-[11px]">
+                <div className="font-medium text-[#c8cfd9]">图层染色 (Tint)</div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-[#8f98a8]">正片叠底 (multiplyColor)</span>
+                    <button
+                      type="button"
+                      disabled={!hasMul && !selected.multiplyColor}
+                      className="text-[#8f98a8] hover:text-[#38bdf8] cursor-pointer disabled:opacity-40"
+                      onClick={() => setNodeTint(selected.id, { multiplyColor: null })}
+                    >
+                      重置
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      className="h-6 w-8 cursor-pointer rounded border border-[#2e333d] bg-transparent p-0"
+                      value={color4ToHex(mul)}
+                      onChange={(e) => {
+                        const [r, g, b] = hexToRgb01(e.target.value);
+                        setNodeTint(
+                          selected.id,
+                          { multiplyColor: [r, g, b, mul[3]] },
+                          `tint_mul_${selected.id}`,
+                        );
+                      }}
+                      onBlur={endTransaction}
+                    />
+                    <span className="font-mono text-[10px] text-[#c8cfd9]">
+                      {color4ToHex(mul)}
+                    </span>
+                    <label className="ml-auto flex items-center gap-1 text-[10px] text-[#8f98a8]">
+                      <span>A</span>
+                      <input
+                        type="range"
+                        className="w-16"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={mul[3]}
+                        onChange={(e) =>
+                          setNodeTint(
+                            selected.id,
+                            { multiplyColor: [mul[0], mul[1], mul[2], Number(e.target.value)] },
+                            `tint_mul_${selected.id}`,
+                          )
+                        }
+                        onPointerUp={endTransaction}
+                        onBlur={endTransaction}
+                      />
+                      <span className="w-6 text-right tabular-nums">{mul[3].toFixed(2)}</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-[#8f98a8]">滤色提亮 (screenColor)</span>
+                    <button
+                      type="button"
+                      disabled={!hasScr && !selected.screenColor}
+                      className="text-[#8f98a8] hover:text-[#38bdf8] cursor-pointer disabled:opacity-40"
+                      onClick={() => setNodeTint(selected.id, { screenColor: null })}
+                    >
+                      重置
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="color"
+                      className="h-6 w-8 cursor-pointer rounded border border-[#2e333d] bg-transparent p-0"
+                      value={color4ToHex(scr)}
+                      onChange={(e) => {
+                        const [r, g, b] = hexToRgb01(e.target.value);
+                        setNodeTint(
+                          selected.id,
+                          { screenColor: [r, g, b, scr[3]] },
+                          `tint_scr_${selected.id}`,
+                        );
+                      }}
+                      onBlur={endTransaction}
+                    />
+                    <span className="font-mono text-[10px] text-[#c8cfd9] tabular-nums">
+                      {scr[0].toFixed(2)}, {scr[1].toFixed(2)}, {scr[2].toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="space-y-1.5 rounded border border-[#2e333d] bg-[#171a1f] p-2 text-[11px]">
             <div className="flex items-center justify-between text-[#c8cfd9]">
               <span>网格规格</span>
@@ -1048,6 +1411,45 @@ export function InspectorPanel() {
                 恢复 4×4 规则网格
               </button>
             )}
+
+            {mode === "advanced" && (
+              <div className="space-y-1.5 border-t border-[#2e333d] pt-1.5">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="text-[#c8cfd9]">网格顶点精修 (vertex_deltas)</span>
+                  <span className="tabular-nums text-[#8f98a8]">
+                    已选 {selectedVertexIndices.length} / {getMeshVertexCount(selected.meshSpec)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setVertexEditMode(!vertexEditMode)}
+                  className={`w-full rounded border px-2 py-1 text-[11px] cursor-pointer ${
+                    vertexEditMode
+                      ? "border-[#f59e0b] bg-[#f59e0b]/20 text-[#f59e0b]"
+                      : "well-control text-[#38bdf8]"
+                  }`}
+                >
+                  {vertexEditMode ? "退出顶点精修" : "进入顶点精修"}
+                </button>
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    disabled={selectedVertexIndices.length === 0}
+                    onClick={() => resetSelectedVertexDeltas(selected.id, selectedVertexIndices)}
+                    className="well-control rounded px-1.5 py-0.5 text-[10px] text-[#c8cfd9] cursor-pointer disabled:opacity-40"
+                  >
+                    归零选中顶点
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => resetSelectedVertexDeltas(selected.id)}
+                    className="well-control rounded px-1.5 py-0.5 text-[10px] text-[#8f98a8] cursor-pointer"
+                  >
+                    归零全部顶点
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -1073,68 +1475,213 @@ export function InspectorPanel() {
                 记录当前姿态关键形 (warp_deltas)
               </button>
             ) : (
-              (["position", "rotation", "scale", ...(selected.type === "mesh" ? ["opacity" as const] : [])] as KeyformProperty[]).map(
-                (prop) => (
-                  <button
-                    key={prop}
-                    type="button"
-                    className="well-control rounded px-1.5 py-0.5 text-[10px] text-[#38bdf8] cursor-pointer"
-                    onClick={() => {
-                      const coords = getActiveCoords(project, paramOverrides);
-                      const defVal: KeyformValue =
-                        prop === "position"
-                          ? [0, 0]
-                          : prop === "scale"
-                            ? [1, 1]
-                            : prop === "opacity"
-                              ? 1
-                              : 0;
-                      recordKeyform(selected.id, prop, coords, defVal);
-                    }}
-                  >
-                    + 记录 {prop}
-                  </button>
-                ),
-              )
+              ([
+                "position",
+                "rotation",
+                "scale",
+                ...(selected.type === "mesh"
+                  ? ([
+                      "opacity",
+                      "drawOrder",
+                      "vertex_deltas",
+                      "multiplyColor",
+                      "screenColor",
+                    ] as const)
+                  : []),
+              ] as KeyformProperty[]).map((prop) => (
+                <button
+                  key={prop}
+                  type="button"
+                  className="well-control rounded px-1.5 py-0.5 text-[10px] text-[#38bdf8] cursor-pointer"
+                  onClick={() => {
+                    const coords = getActiveCoords(project, paramOverrides);
+                    const defVal: KeyformValue =
+                      prop === "position"
+                        ? [0, 0]
+                        : prop === "scale"
+                          ? [1, 1]
+                          : prop === "opacity"
+                            ? 1
+                            : prop === "drawOrder"
+                              ? 0
+                              : prop === "vertex_deltas" && selected.type === "mesh"
+                                ? Array.from(
+                                    { length: getMeshVertexCount(selected.meshSpec) },
+                                    (): Vec2 => [0, 0],
+                                  )
+                                : prop === "multiplyColor" && selected.type === "mesh"
+                                  ? [...(selected.multiplyColor ?? DEFAULT_MULTIPLY_COLOR)] as Color4
+                                  : prop === "screenColor" && selected.type === "mesh"
+                                    ? [...(selected.screenColor ?? DEFAULT_SCREEN_COLOR)] as Color4
+                                    : 0;
+                    recordKeyform(selected.id, prop, coords, defVal);
+                  }}
+                >
+                  + 记录 {prop}
+                </button>
+              ))
             )}
           </div>
 
           {nodeKeyforms.length > 0 && (
-            <div className="max-h-36 space-y-1 overflow-y-auto">
-              {nodeKeyforms.map((kf) => (
-                <div
-                  key={kf.id}
-                  className="flex items-center justify-between gap-1 rounded border border-[#2e333d] bg-[#171a1f] px-2 py-1 text-[10px]"
-                >
-                  <button
-                    type="button"
-                    onClick={() => jumpToKeyform(kf)}
-                    className="min-w-0 flex-1 text-left hover:text-[#38bdf8] cursor-pointer"
-                    title="点击跳转到该关键形姿态坐标"
+            <div className="max-h-72 space-y-1 overflow-y-auto">
+              {nodeKeyforms.map((kf) => {
+                const badge = curveBadgeLabel(kf.curve);
+                const isExpanded = expandedKfId === kf.id;
+                return (
+                  <div
+                    key={kf.id}
+                    className="space-y-1.5 rounded border border-[#2e333d] bg-[#171a1f] px-2 py-1 text-[10px]"
                   >
-                    <div className="truncate font-medium text-[#eceff4]">
-                      {kf.property} ·{" "}
-                      {Object.entries(kf.coords)
-                        .map(([k, v]) => `${k}=${v}`)
-                        .join(", ")}
+                    <div className="flex items-center justify-between gap-1">
+                      <button
+                        type="button"
+                        onClick={() => jumpToKeyform(kf)}
+                        className="min-w-0 flex-1 text-left hover:text-[#38bdf8] cursor-pointer"
+                        title="点击跳转到该关键形姿态坐标"
+                      >
+                        <div className="flex items-center gap-1 truncate font-medium text-[#eceff4]">
+                          <span className="truncate">
+                            {kf.property} ·{" "}
+                            {Object.entries(kf.coords)
+                              .map(([k, v]) => `${k}=${v}`)
+                              .join(", ")}
+                          </span>
+                          {badge && (
+                            <span className="shrink-0 rounded bg-[#38bdf8]/20 px-1 text-[9px] text-[#38bdf8]">
+                              {badge}
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate text-[#8f98a8]">{formatKeyformValue(kf.value)}</div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedKfId(isExpanded ? null : kf.id)}
+                        className="shrink-0 rounded border border-[#2e333d] px-1 py-0.5 text-[9px] text-[#c8cfd9] hover:border-[#38bdf8] cursor-pointer"
+                        title="展开曲线与数值编辑"
+                      >
+                        {isExpanded ? "收起" : "曲线/编辑"}
+                      </button>
+                      <button
+                        type="button"
+                        className="shrink-0 text-[#8f98a8] hover:text-rose-400 cursor-pointer"
+                        onClick={() => deleteKeyform(kf.id)}
+                      >
+                        ×
+                      </button>
                     </div>
-                    <div className="truncate text-[#8f98a8]">{formatKeyformValue(kf.value)}</div>
-                  </button>
-                  <button
-                    type="button"
-                    className="shrink-0 text-[#8f98a8] hover:text-rose-400 cursor-pointer"
-                    onClick={() => deleteKeyform(kf.id)}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
+
+                    {isExpanded && (
+                      <div className="space-y-1.5 border-t border-[#2e333d] pt-1.5">
+                        {(kf.property === "multiplyColor" || kf.property === "screenColor") &&
+                          Array.isArray(kf.value) &&
+                          kf.value.length === 4 &&
+                          typeof kf.value[0] === "number" && (() => {
+                            const c = kf.value as Color4;
+                            return (
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="color"
+                                  className="h-5 w-7 cursor-pointer rounded border border-[#2e333d] bg-transparent p-0"
+                                  value={color4ToHex(c)}
+                                  onChange={(e) => {
+                                    const [r, g, b] = hexToRgb01(e.target.value);
+                                    updateKeyformValue(
+                                      kf.id,
+                                      [r, g, b, c[3]],
+                                      `kf_val_${kf.id}`,
+                                    );
+                                  }}
+                                  onBlur={endTransaction}
+                                />
+                                {kf.property === "multiplyColor" && (
+                                  <label className="flex flex-1 items-center gap-1 text-[10px] text-[#8f98a8]">
+                                    <span>A</span>
+                                    <input
+                                      type="range"
+                                      className="flex-1"
+                                      min={0}
+                                      max={1}
+                                      step={0.02}
+                                      value={c[3]}
+                                      onChange={(e) =>
+                                        updateKeyformValue(
+                                          kf.id,
+                                          [c[0], c[1], c[2], Number(e.target.value)],
+                                          `kf_val_${kf.id}`,
+                                        )
+                                      }
+                                      onPointerUp={endTransaction}
+                                      onBlur={endTransaction}
+                                    />
+                                    <span className="tabular-nums">{c[3].toFixed(2)}</span>
+                                  </label>
+                                )}
+                              </div>
+                            );
+                          })()}
+
+                        {(kf.property === "drawOrder" ||
+                          kf.property === "rotation" ||
+                          kf.property === "opacity") &&
+                          typeof kf.value === "number" && (
+                            <label className="flex items-center justify-between gap-2 text-[10px]">
+                              <span className="text-[#8f98a8]">{kf.property}</span>
+                              {kf.property === "opacity" ? (
+                                <input
+                                  type="range"
+                                  className="w-28"
+                                  min={0}
+                                  max={1}
+                                  step={0.02}
+                                  value={kf.value}
+                                  onChange={(e) =>
+                                    updateKeyformValue(
+                                      kf.id,
+                                      Number(e.target.value),
+                                      `kf_val_${kf.id}`,
+                                    )
+                                  }
+                                  onPointerUp={endTransaction}
+                                  onBlur={endTransaction}
+                                />
+                              ) : (
+                                <input
+                                  type="number"
+                                  step={kf.property === "drawOrder" ? 1 : 0.5}
+                                  className="well-control w-20 rounded px-1 py-0.5 tabular-nums"
+                                  value={kf.value}
+                                  onChange={(e) =>
+                                    updateKeyformValue(
+                                      kf.id,
+                                      Number(e.target.value) || 0,
+                                      `kf_val_${kf.id}`,
+                                    )
+                                  }
+                                  onBlur={endTransaction}
+                                />
+                              )}
+                            </label>
+                          )}
+
+                        <KeyformCurveEditor
+                          curve={kf.curve}
+                          txKey={`curve_${kf.id}`}
+                          onChange={(nextCurve, tx) => updateKeyformCurve(kf.id, nextCurve, tx)}
+                          onCommitEnd={endTransaction}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 
           {project.parameters.length >= 2 && (
             <div className="space-y-1.5 rounded border border-[#2e333d] bg-[#171a1f] p-2 text-[10px]">
-              <div className="text-[#8f98a8]">2D 四角自动合成</div>
+              <div className="text-[#8f98a8]">2D / 3D+ 角点自动合成</div>
               <div className="grid grid-cols-3 gap-1">
                 <select
                   className="well-control rounded px-1 py-0.5"
@@ -1145,7 +1692,11 @@ export function InspectorPanel() {
                   <option value="rotation">rotation</option>
                   <option value="scale">scale</option>
                   <option value="opacity">opacity</option>
+                  <option value="drawOrder">drawOrder</option>
                   <option value="warp_deltas">warp_deltas</option>
+                  <option value="vertex_deltas">vertex_deltas</option>
+                  <option value="multiplyColor">multiplyColor</option>
+                  <option value="screenColor">screenColor</option>
                 </select>
                 <select
                   className="well-control rounded px-1 py-0.5"
@@ -1170,12 +1721,40 @@ export function InspectorPanel() {
                   ))}
                 </select>
               </div>
+              {project.parameters.length >= 3 && (
+                <select
+                  className="well-control w-full rounded px-1 py-0.5"
+                  value={synthParamZ}
+                  onChange={(e) => setSynthParamZ(e.target.value)}
+                >
+                  <option value="">可选第 3 轴（留空仅做 2D 合成）</option>
+                  {project.parameters
+                    .filter((p) => p.id !== synthParamX && p.id !== synthParamY)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.id}
+                      </option>
+                    ))}
+                </select>
+              )}
               <button
                 type="button"
                 className="well-control w-full rounded px-2 py-1 text-[11px] text-[#38bdf8] cursor-pointer"
-                onClick={() => synthesizeCorners(selected.id, synthProp, synthParamX, synthParamY)}
+                onClick={() => {
+                  if (synthParamZ) {
+                    synthesizeMultiAxisCorners(selected.id, synthProp, [
+                      synthParamX,
+                      synthParamY,
+                      synthParamZ,
+                    ]);
+                  } else {
+                    synthesizeCorners(selected.id, synthProp, synthParamX, synthParamY);
+                  }
+                }}
               >
-                2D 合成四角 ({synthParamX}×{synthParamY})
+                {synthParamZ
+                  ? `3D 合成角点 (${synthParamX}×${synthParamY}×${synthParamZ})`
+                  : `2D 合成四角 (${synthParamX}×${synthParamY})`}
               </button>
             </div>
           )}

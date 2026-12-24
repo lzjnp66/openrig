@@ -57,13 +57,19 @@ export function TopBar() {
     }
   };
 
-  const handleExport = async () => {
+  const handleExport = async (singleFile = false) => {
     if (!project) return;
     if (liveSync) {
-      const resp = await fetch("/api/export", { method: "POST" });
+      const resp = await fetch(singleFile ? "/api/export?singleFile=1" : "/api/export", {
+        method: "POST",
+      });
       if (resp.ok) {
         const data = await resp.json();
-        setStatus(`已导出独立播放器 -> ${data.outputDir}`);
+        setStatus(
+          singleFile
+            ? `已导出单文件播放器 -> ${data.htmlPath ?? data.outputDir}`
+            : `已导出独立播放器 -> ${data.outputDir}`,
+        );
         return;
       }
     }
@@ -321,11 +327,22 @@ export function TopBar() {
           />
           <span>{liveSync ? "Agent 实时同步" : "本地预览"}</span>
         </div>
+        {liveSync && (
+          <button
+            type="button"
+            disabled={!project}
+            className="well-control shrink-0 rounded px-2 py-1 text-xs text-[#38bdf8] cursor-pointer disabled:opacity-40"
+            onClick={() => void handleExport(true)}
+            title="将资源内联导出为单个离线 HTML 文件"
+          >
+            单文件导出
+          </button>
+        )}
         <button
           type="button"
           disabled={!project}
           className="rounded bg-[#38bdf8] px-3 py-1 text-xs font-semibold text-[#0c1117] hover:bg-[#5ccbfa] cursor-pointer disabled:opacity-40"
-          onClick={() => void handleExport()}
+          onClick={() => void handleExport(false)}
         >
           {liveSync ? "导出播放器" : "导出 rig.json"}
         </button>

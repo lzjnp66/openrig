@@ -100,6 +100,21 @@ export function ViewportCanvas() {
     | { kind: "pan"; startX: number; startY: number; origPan: Vec2 }
     | { kind: "pivot"; nodeId: string; txKey: string }
     | { kind: "warp"; warpId: string; index: number; txKey: string }
+    | {
+        kind: "vertex";
+        meshId: string;
+        indices: number[];
+        startCanvasPt: Vec2;
+        startVerts: Record<number, Vec2>;
+        txKey: string;
+      }
+    | {
+        kind: "marquee";
+        meshId: string;
+        startCanvasPt: Vec2;
+        curCanvasPt: Vec2;
+        additive: boolean;
+      }
     | { kind: "rot_pos"; nodeId: string; txKey: string }
     | {
         kind: "rot_angle";
@@ -120,15 +135,21 @@ export function ViewportCanvas() {
   const assetUrls = useEditorStore((s) => s.assetUrls);
   const selectedId = useEditorStore((s) => s.selectedNodeId);
   const mode = useEditorStore((s) => s.mode);
+  const vertexEditMode = useEditorStore((s) => s.vertexEditMode);
+  const selectedVertexIndices = useEditorStore((s) => s.selectedVertexIndices);
   const webcamTracking = useEditorStore((s) => s.webcamTracking);
   const micLipSync = useEditorStore((s) => s.micLipSync);
   const setSelectedNode = useEditorStore((s) => s.setSelectedNode);
+  const setVertexEditMode = useEditorStore((s) => s.setVertexEditMode);
+  const setSelectedVertexIndices = useEditorStore((s) => s.setSelectedVertexIndices);
+  const clearSelectedVertices = useEditorStore((s) => s.clearSelectedVertices);
   const setWebcamTracking = useEditorStore((s) => s.setWebcamTracking);
   const setMicLipSync = useEditorStore((s) => s.setMicLipSync);
   const setStatusMessage = useEditorStore((s) => s.setStatusMessage);
   const commitOps = useEditorStore((s) => s.commitOps);
   const endTransaction = useEditorStore((s) => s.endTransaction);
   const updateWarpControlPoint = useEditorStore((s) => s.updateWarpControlPoint);
+  const updateMeshVertexDeltas = useEditorStore((s) => s.updateMeshVertexDeltas);
   const loadDemoProject = useEditorStore((s) => s.loadDemoProject);
 
   const viewRef = useRef({ zoom: 1, pan: [0, 0] as Vec2 });
@@ -278,12 +299,19 @@ export function ViewportCanvas() {
     };
   }, [assetUrls]);
 
-  // Keyboard shortcuts (Space for pan)
+  // Keyboard shortcuts (Space for pan, Escape to clear vertex selection / exit vertex edit mode)
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (e.code === "Space" && tag !== "INPUT" && tag !== "TEXTAREA") {
         setSpaceDown(true);
+      } else if (e.key === "Escape" && tag !== "INPUT" && tag !== "TEXTAREA") {
+        const st = useEditorStore.getState();
+        if (st.selectedVertexIndices.length > 0) {
+          st.clearSelectedVertices();
+        } else if (st.vertexEditMode) {
+          st.setVertexEditMode(false);
+        }
       }
     };
     const onUp = (e: KeyboardEvent) => {
@@ -479,6 +507,62 @@ export function ViewportCanvas() {
               }
             }
           }
+          // Selected mesh vertex edit mode handles & wireframe
+          if (st.mode === "advanced" && st.vertexEditMode && st.selectedNodeId) {
+            const selMesh = frame.meshes.find((m) => m.nodeId === st.selectedNodeId);
+            if (selMesh) {
+              ctx.strokeStyle = "rgba(56, 189, 248, 0.55)";
+              ctx.lineWidth = 1;
+              ctx.beginPath();
+              for (let i = 0; i < selMesh.indices.length; i += 3) {
+                const a = selMesh.indices[i] * 2;
+                const b = selMesh.indices[i + 1] * 2;
+                const c = selMesh.indices[i + 2] * 2;
+                const pa = sx([selMesh.vertices[a], selMesh.vertices[a + 1]]);
+                const pb = sx([selMesh.vertices[b], selMesh.vertices[b + 1]]);
+                const pc = sx([selMesh.vertices[c], selMesh.vertices[c + 1]]);
+                ctx.moveTo(pa[0], pa[1]);
+                ctx.lineTo(pb[0], pb[1]);
+                ctx.lineTo(pc[0], pc[1]);
+                ctx.closePath();
+              }
+              ctx.stroke();
+
+              const selSet = new Set(st.selectedVertexIndices);
+              const vCount = Math.floor(selMesh.vertices.length / 2);
+              for (let vi = 0; vi < vCount; vi++) {
+                const isVtxSel = selSet.has(vi);
+                const p = sx([selMesh.vertices[vi * 2], selMesh.vertices[vi * 2 + 1]]);
+                ctx.fillStyle = isVtxSel ? "#f59e0b" : "#38bdf8";
+                ctx.strokeStyle = "#0c1117";
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.arc(p[0], p[1], (isVtxSel ? 5 : 3.2) * dpr, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+              }
+            }
+          }
+
+          // Active marquee box selection overlay
+          const activeDrag = dragRef.current;
+          if (activeDrag && activeDrag.kind === "marquee") {
+            const pa = sx(activeDrag.startCanvasPt);
+            const pb = sx(activeDrag.curCanvasPt);
+            const rx = Math.min(pa[0], pb[0]);
+            const ry = Math.min(pa[1], pb[1]);
+            const rw = Math.abs(pb[0] - pa[0]);
+            const rh = Math.abs(pb[1] - pa[1]);
+            ctx.save();
+            ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
+            ctx.strokeStyle = "#38bdf8";
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([4 * dpr, 3 * dpr]);
+            ctx.fillRect(rx, ry, rw, rh);
+            ctx.strokeRect(rx, ry, rw, rh);
+            ctx.restore();
+          }
+
           ctx.restore();
         }
       }
@@ -520,6 +604,76 @@ export function ViewportCanvas() {
     if (!pt || !frame || !project) return;
 
     const nextTx = (prefix: string) => `${prefix}_${++dragSeqRef.current}`;
+
+    // 0. Advanced mode vertex edit: point-select, Shift toggle, drag, or marquee box-select
+    if (mode === "advanced" && vertexEditMode && selectedId) {
+      const selMesh = frame.meshes.find((m) => m.nodeId === selectedId);
+      if (selMesh) {
+        const container = containerRef.current;
+        const rect = container?.getBoundingClientRect();
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const w = Math.max(1, Math.floor((rect?.width ?? frame.width) * dpr));
+        const h = Math.max(1, Math.floor((rect?.height ?? frame.height) * dpr));
+        const fit = Math.min(w / frame.width, h / frame.height);
+        const effZoom = Math.max(1e-4, zoom * fit);
+        const hitRadiusCanvas = (11 * dpr) / effZoom;
+
+        const vCount = Math.floor(selMesh.vertices.length / 2);
+        let hitIdx = -1;
+        let bestDist = hitRadiusCanvas;
+        for (let vi = 0; vi < vCount; vi++) {
+          const dist = Math.hypot(
+            pt[0] - selMesh.vertices[vi * 2],
+            pt[1] - selMesh.vertices[vi * 2 + 1],
+          );
+          if (dist <= bestDist) {
+            bestDist = dist;
+            hitIdx = vi;
+          }
+        }
+
+        if (hitIdx >= 0) {
+          if (e.shiftKey) {
+            const exists = selectedVertexIndices.includes(hitIdx);
+            const nextSel = exists
+              ? selectedVertexIndices.filter((i) => i !== hitIdx)
+              : [...selectedVertexIndices, hitIdx];
+            setSelectedVertexIndices(nextSel);
+            return;
+          }
+          const activeIndices = selectedVertexIndices.includes(hitIdx)
+            ? selectedVertexIndices
+            : [hitIdx];
+          if (!selectedVertexIndices.includes(hitIdx)) {
+            setSelectedVertexIndices(activeIndices);
+          }
+          const startVerts: Record<number, Vec2> = {};
+          for (const idx of activeIndices) {
+            startVerts[idx] = [selMesh.vertices[idx * 2], selMesh.vertices[idx * 2 + 1]];
+          }
+          dragRef.current = {
+            kind: "vertex",
+            meshId: selMesh.nodeId,
+            indices: activeIndices,
+            startCanvasPt: pt,
+            startVerts,
+            txKey: nextTx("vertex"),
+          };
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          return;
+        }
+
+        dragRef.current = {
+          kind: "marquee",
+          meshId: selMesh.nodeId,
+          startCanvasPt: pt,
+          curCanvasPt: pt,
+          additive: e.shiftKey,
+        };
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        return;
+      }
+    }
 
     // 1. Advanced mode: hit-test editable WarpDeformer control points
     if (mode === "advanced" && selectedId) {
@@ -631,6 +785,16 @@ export function ViewportCanvas() {
       );
     } else if (drag.kind === "warp") {
       updateWarpControlPoint(drag.warpId, drag.index, pt, drag.txKey);
+    } else if (drag.kind === "vertex") {
+      const dx = pt[0] - drag.startCanvasPt[0];
+      const dy = pt[1] - drag.startCanvasPt[1];
+      const updates = drag.indices.map((index) => ({
+        index,
+        canvasPt: [drag.startVerts[index][0] + dx, drag.startVerts[index][1] + dy] as Vec2,
+      }));
+      updateMeshVertexDeltas(drag.meshId, updates, drag.txKey);
+    } else if (drag.kind === "marquee") {
+      drag.curCanvasPt = pt;
     } else if (drag.kind === "rot_pos") {
       commitOps(
         [
@@ -658,9 +822,38 @@ export function ViewportCanvas() {
   };
 
   const handlePointerUp = () => {
+    const drag = dragRef.current;
+    if (drag && drag.kind === "marquee") {
+      const minX = Math.min(drag.startCanvasPt[0], drag.curCanvasPt[0]);
+      const maxX = Math.max(drag.startCanvasPt[0], drag.curCanvasPt[0]);
+      const minY = Math.min(drag.startCanvasPt[1], drag.curCanvasPt[1]);
+      const maxY = Math.max(drag.startCanvasPt[1], drag.curCanvasPt[1]);
+      if (Math.hypot(maxX - minX, maxY - minY) < 3) {
+        if (!drag.additive) clearSelectedVertices();
+      } else {
+        const selMesh = lastFrameRef.current?.meshes.find((m) => m.nodeId === drag.meshId);
+        if (selMesh) {
+          const hits: number[] = [];
+          const vCount = Math.floor(selMesh.vertices.length / 2);
+          for (let vi = 0; vi < vCount; vi++) {
+            const vx = selMesh.vertices[vi * 2];
+            const vy = selMesh.vertices[vi * 2 + 1];
+            if (vx >= minX && vx <= maxX && vy >= minY && vy <= maxY) {
+              hits.push(vi);
+            }
+          }
+          setSelectedVertexIndices(
+            drag.additive ? [...selectedVertexIndices, ...hits] : hits,
+          );
+        }
+      }
+    }
     dragRef.current = null;
     endTransaction();
   };
+
+  const selectedIsMesh =
+    !!selectedId && !!project?.nodes.some((n) => n.id === selectedId && n.type === "mesh");
 
   return (
     <div
@@ -703,8 +896,30 @@ export function ViewportCanvas() {
 
       <div className="pointer-events-none absolute left-3 bottom-3 flex items-center gap-2 rounded bg-[#141619]/85 px-2.5 py-1 text-[11px] text-[#8f98a8] tabular-nums">
         <span>缩放 {Math.round(zoom * 100)}%</span>
-        <span>滚轮缩放 · 空格拖拽平移 · 点击画布选层</span>
-        {selectedId && <span className="text-[#f59e0b]">拖拽橙色准星改锚点</span>}
+        {mode === "advanced" && vertexEditMode && selectedIsMesh ? (
+          <span className="text-[#38bdf8]">
+            点选/Shift加选/框选顶点并拖拽记录 vertex_deltas · 已选 {selectedVertexIndices.length} · Esc 退出
+          </span>
+        ) : (
+          <>
+            <span>滚轮缩放 · 空格拖拽平移 · 点击画布选层</span>
+            {selectedId && <span className="text-[#f59e0b]">拖拽橙色准星改锚点</span>}
+          </>
+        )}
+        {mode === "advanced" && selectedIsMesh && (
+          <button
+            type="button"
+            className={`pointer-events-auto rounded border px-1.5 py-0.5 text-[10px] cursor-pointer ${
+              vertexEditMode
+                ? "border-[#f59e0b] bg-[#f59e0b]/20 text-[#f59e0b]"
+                : "border-[#2e333d] bg-[#252931] text-[#38bdf8] hover:border-[#38bdf8]"
+            }`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => setVertexEditMode(!vertexEditMode)}
+          >
+            {vertexEditMode ? "退出顶点精修" : "顶点精修"}
+          </button>
+        )}
         <button
           type="button"
           className="pointer-events-auto rounded border border-[#2e333d] bg-[#252931] px-1.5 py-0.5 text-[10px] text-[#eceff4] hover:border-[#38bdf8] cursor-pointer"

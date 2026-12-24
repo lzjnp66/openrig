@@ -6,6 +6,7 @@ import {
   applyDeformerChain,
   applySingleDeformer,
   buildCornerSynthesisOps,
+  canvasToMeshLocal,
   canvasToWarpLocal,
   createAutoGluePairs,
   createIdentityWarpPoints,
@@ -1029,5 +1030,93 @@ describe("@openrig/core", () => {
     expect((corner.multiplyColor as number[])[1]).toBeCloseTo(0.5, 5);
     expect((corner.screenColor as number[])[0]).toBeCloseTo(0.7, 5);
     expect((corner.screenColor as number[])[1]).toBeCloseTo(0.2, 5);
+  });
+
+  it("inverts canvas points into mesh local rest space via canvasToMeshLocal under nested warp, rotation, transform, and vertex_deltas", () => {
+    const project = makeBaseProject({
+      parameters: [{ id: "ParamPose", name: "Pose", min: 0, max: 1, default: 0 }],
+      nodes: [
+        {
+          id: "outer_warp",
+          type: "warp_deformer",
+          name: "Outer Warp",
+          parentId: null,
+          bounds: { x: 0, y: 0, width: 400, height: 400 },
+          cols: 2,
+          rows: 2,
+          interpolation: "bilinear",
+          controlPoints: [
+            [10, -5],
+            [420, 15],
+            [-10, 410],
+            [405, 395],
+          ],
+        },
+        {
+          id: "rot_parent",
+          type: "rotation_deformer",
+          name: "Rot Parent",
+          parentId: "outer_warp",
+          position: [200, 200],
+          rotation: 28,
+          scale: [1.1, 0.9],
+        },
+        {
+          id: "mouth",
+          type: "mesh",
+          name: "Mouth",
+          parentId: "rot_parent",
+          assetId: "a1", // 100x100
+          position: [150, 150],
+          pivot: [0.4, 0.6],
+          rotation: -17,
+          scale: [1.3, 0.85],
+          zDepth: 0,
+          drawOrder: 10,
+          opacity: 1,
+          visible: true,
+          blendMode: "normal",
+          meshSpec: { kind: "grid", cols: 2, rows: 2 }, // 9 vertices
+        },
+      ],
+      keyforms: [
+        {
+          id: "kf_vd_0",
+          targetId: "mouth",
+          property: "vertex_deltas",
+          coords: { ParamPose: 0 },
+          value: Array.from({ length: 9 }, () => [0, 0] as [number, number]),
+        },
+        {
+          id: "kf_vd_1",
+          targetId: "mouth",
+          property: "vertex_deltas",
+          coords: { ParamPose: 1 },
+          value: [
+            [8, -6],
+            [0, 0],
+            [0, 0],
+            [0, 0],
+            [-4, 9],
+            [0, 0],
+            [0, 0],
+            [0, 0],
+            [5, 7],
+          ],
+        },
+      ],
+    });
+
+    const rt = new RigRuntime(project);
+    const frame = rt.step(0, { ParamPose: 0.75 });
+    const mesh = frame.meshes.find((m) => m.nodeId === "mouth")!;
+
+    // Vertex 4 is center of 2x2 grid -> rest local (50, 50), posed delta 0.75 * [-4, 9] = [-3, 6.75]
+    const vx4: [number, number] = [mesh.vertices[4 * 2], mesh.vertices[4 * 2 + 1]];
+    const localStandalone = canvasToMeshLocal(vx4, "mouth", project, { ParamPose: 0.75 });
+    const localRt = rt.canvasToMeshLocal(vx4, "mouth", { ParamPose: 0.75 });
+
+    expect(Math.hypot(localStandalone[0] - 47, localStandalone[1] - 56.75)).toBeLessThan(1e-2);
+    expect(Math.hypot(localRt[0] - 47, localRt[1] - 56.75)).toBeLessThan(1e-2);
   });
 });

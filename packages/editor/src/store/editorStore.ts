@@ -3,7 +3,10 @@ import {
   buildCornerSynthesisOps,
   canvasToWarpLocal,
   createAutoGluePairs,
+  defaultMeshGenerator,
+  evaluateKeyforms,
   generateContourMeshFromRgba,
+  getMeshVertexCount,
   RigRuntime,
 } from "@openrig/core";
 import { createDemoProjectRaw } from "@openrig/core/demo-raw";
@@ -11,7 +14,9 @@ import { inferSemanticRole, suggestAutoRigOps } from "@openrig/importers/auto-ri
 import { bakeModifier, getBuiltinModifierPlugins } from "@openrig/modifiers";
 import {
   applyOperations,
+  Color4,
   KeyformBinding,
+  KeyformCurve,
   KeyformProperty,
   KeyformValue,
   MeshNode,
@@ -65,6 +70,27 @@ const MODIFIER_PARAM_DEFS: Record<string, ParameterDef> = {
 function round2(v: number): number {
   const n = Math.round(v * 100) / 100;
   return Object.is(n, -0) ? 0 : n;
+}
+
+function round3(v: number): number {
+  const n = Math.round(v * 1000) / 1000;
+  return Object.is(n, -0) ? 0 : n;
+}
+
+function clamp01(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  if (v <= 0) return 0;
+  if (v >= 1) return 1;
+  return v;
+}
+
+function sanitizeColor4(color: Color4): Color4 {
+  return [
+    round3(clamp01(color[0])),
+    round3(clamp01(color[1])),
+    round3(clamp01(color[2])),
+    round3(clamp01(color[3])),
+  ];
 }
 
 export function buildUniformWarpGrid(
@@ -168,6 +194,8 @@ interface EditorState {
   webcamTracking: boolean;
   micLipSync: boolean;
   showWireframe: boolean;
+  vertexEditMode: boolean;
+  selectedVertexIndices: number[];
   paramOverrides: Record<string, number>;
   liveSyncConnected: boolean;
   statusMessage: string;
@@ -185,6 +213,9 @@ interface EditorState {
   setWebcamTracking: (on: boolean) => void;
   setMicLipSync: (on: boolean) => void;
   setShowWireframe: (on: boolean) => void;
+  setVertexEditMode: (on: boolean) => void;
+  setSelectedVertexIndices: (indices: number[]) => void;
+  clearSelectedVertices: () => void;
   setParamOverride: (paramId: string, value: number) => void;
   resetParamOverrides: () => void;
   setLiveSyncConnected: (connected: boolean) => void;
@@ -211,13 +242,34 @@ interface EditorState {
     property: KeyformProperty,
     coords: Record<string, number>,
     value: KeyformValue,
+    curve?: KeyformCurve,
   ) => void;
   deleteKeyform: (keyformId: string) => void;
+  updateKeyformCurve: (
+    keyformId: string,
+    curve: KeyformCurve | undefined,
+    transactionKey?: string,
+  ) => void;
+  updateKeyformValue: (
+    keyformId: string,
+    value: KeyformValue,
+    transactionKey?: string,
+  ) => void;
+  setNodeTint: (
+    nodeId: string,
+    tint: { multiplyColor?: Color4 | null; screenColor?: Color4 | null },
+    transactionKey?: string,
+  ) => void;
   synthesizeCorners: (
     targetId: string,
     property: KeyformProperty,
     paramX: string,
     paramY: string,
+  ) => void;
+  synthesizeMultiAxisCorners: (
+    targetId: string,
+    property: KeyformProperty,
+    axes: string[],
   ) => void;
   updateWarpControlPoint: (
     warpId: string,
@@ -225,6 +277,12 @@ interface EditorState {
     canvasPt: Vec2,
     transactionKey?: string,
   ) => void;
+  updateMeshVertexDeltas: (
+    meshId: string,
+    updates: Array<{ index: number; canvasPt: Vec2 }>,
+    transactionKey?: string,
+  ) => void;
+  resetSelectedVertexDeltas: (meshId: string, indices?: number[]) => void;
 
   addParameter: (param: ParameterDef) => void;
   removeParameter: (parameterId: string) => void;
@@ -297,6 +355,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   webcamTracking: false,
   micLipSync: false,
   showWireframe: false,
+  vertexEditMode: false,
+  selectedVertexIndices: [],
   paramOverrides: {},
   liveSyncConnected: false,
   statusMessage: "正在加载工程…",
@@ -311,6 +371,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       assetUrls,
       validation: validateProject(project),
       selectedNodeId: project.nodes[0]?.id ?? null,
+      vertexEditMode: false,
+      selectedVertexIndices: [],
       undoStack: [],
       redoStack: [],
       activeTransactionKey: null,
@@ -336,9 +398,18 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }));
   },
 
-  setSelectedNode: (selectedNodeId) => set({ selectedNodeId }),
+  setSelectedNode: (selectedNodeId) =>
+    set((s) =>
+      s.selectedNodeId === selectedNodeId
+        ? { selectedNodeId }
+        : { selectedNodeId, selectedVertexIndices: [] },
+    ),
   setMode: (mode) =>
-    set({ mode, showWireframe: mode === "advanced" ? get().showWireframe : false }),
+    set({
+      mode,
+      showWireframe: mode === "advanced" ? get().showWireframe : false,
+      ...(mode === "beginner" ? { vertexEditMode: false, selectedVertexIndices: [] } : {}),
+    }),
 
   setPose: (pose) => {
     const project = get().project;
@@ -360,6 +431,22 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setWebcamTracking: (webcamTracking) => set({ webcamTracking }),
   setMicLipSync: (micLipSync) => set({ micLipSync }),
   setShowWireframe: (showWireframe) => set({ showWireframe }),
+
+  setVertexEditMode: (on) =>
+    set(
+      on
+        ? { vertexEditMode: true, mode: "advanced", showWireframe: true }
+        : { vertexEditMode: false, selectedVertexIndices: [] },
+    ),
+
+  setSelectedVertexIndices: (indices) => {
+    const cleaned = Array.from(
+      new Set(indices.filter((i) => Number.isInteger(i) && i >= 0)),
+    ).sort((a, b) => a - b);
+    set({ selectedVertexIndices: cleaned });
+  },
+
+  clearSelectedVertices: () => set({ selectedVertexIndices: [] }),
 
   setParamOverride: (paramId, value) =>
     set((s) => ({
@@ -771,7 +858,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
     if (get().selectedNodeId === nodeId) {
       const remaining = get().project?.nodes ?? [];
-      set({ selectedNodeId: remaining[0]?.id ?? null });
+      set({ selectedNodeId: remaining[0]?.id ?? null, selectedVertexIndices: [] });
     }
   },
 
@@ -804,7 +891,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     );
   },
 
-  recordKeyform: (targetId, property, coords, value) => {
+  recordKeyform: (targetId, property, coords, value, curve) => {
     const project = get().project;
     if (!project) return;
     const roundedCoords: Record<string, number> = {};
@@ -823,19 +910,79 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         new Set(project.keyforms.map((k) => k.id)),
         `kf_${targetId}_${property}`,
       );
-    get().commitOps(
-      [
-        {
-          op: "set_keyform",
-          keyform: { id, targetId, property, coords: roundedCoords, value },
-        },
-      ],
-      `已记录关键形 ${property}`,
-    );
+    const nextCurve = curve ?? existing?.curve;
+    const keyform: KeyformBinding = {
+      id,
+      targetId,
+      property,
+      coords: roundedCoords,
+      value,
+      ...(nextCurve !== undefined ? { curve: nextCurve } : {}),
+    };
+    get().commitOps([{ op: "set_keyform", keyform }], `已记录关键形 ${property}`);
   },
 
   deleteKeyform: (keyformId) => {
     get().commitOps([{ op: "remove_keyform", keyformId }], "已删除关键形");
+  },
+
+  updateKeyformCurve: (keyformId, curve, transactionKey) => {
+    const project = get().project;
+    if (!project) return;
+    const kf = project.keyforms.find((k) => k.id === keyformId);
+    if (!kf) return;
+    const nextKf: KeyformBinding = structuredClone(kf);
+    if (curve === undefined) {
+      delete nextKf.curve;
+    } else if (Array.isArray(curve)) {
+      if (curve.some((n) => !Number.isFinite(n))) return;
+      nextKf.curve = [
+        round3(clamp01(curve[0])),
+        round3(curve[1]),
+        round3(clamp01(curve[2])),
+        round3(curve[3]),
+      ];
+    } else {
+      nextKf.curve = curve;
+    }
+    get().commitOps(
+      [{ op: "set_keyform", keyform: nextKf }],
+      "已更新关键形曲线",
+      transactionKey,
+    );
+  },
+
+  updateKeyformValue: (keyformId, value, transactionKey) => {
+    const project = get().project;
+    if (!project) return;
+    const kf = project.keyforms.find((k) => k.id === keyformId);
+    if (!kf) return;
+    get().commitOps(
+      [{ op: "set_keyform", keyform: { ...kf, value } }],
+      "已更新关键形数值",
+      transactionKey,
+    );
+  },
+
+  setNodeTint: (nodeId, tint, transactionKey) => {
+    const project = get().project;
+    if (!project) return;
+    const node = project.nodes.find((n) => n.id === nodeId);
+    if (!node || node.type !== "mesh") return;
+    const op: Extract<SceneOp, { op: "set_tint" }> = { op: "set_tint", nodeId };
+    if ("multiplyColor" in tint) {
+      op.multiplyColor =
+        tint.multiplyColor === null || tint.multiplyColor === undefined
+          ? null
+          : sanitizeColor4(tint.multiplyColor);
+    }
+    if ("screenColor" in tint) {
+      op.screenColor =
+        tint.screenColor === null || tint.screenColor === undefined
+          ? null
+          : sanitizeColor4(tint.screenColor);
+    }
+    get().commitOps([op], "已更新图层染色", transactionKey);
   },
 
   synthesizeCorners: (targetId, property, paramX, paramY) => {
@@ -856,6 +1003,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       return;
     }
     get().commitOps(ops, `已完成 ${paramX} × ${paramY} 2D 四角合成`);
+  },
+
+  synthesizeMultiAxisCorners: (targetId, property, axes) => {
+    const project = get().project;
+    if (!project) return;
+    const uniqueAxes = Array.from(new Set(axes.filter(Boolean)));
+    if (uniqueAxes.length < 2) {
+      set({ statusMessage: "至少需要选择 2 个不同的驱动参数" });
+      return;
+    }
+    const ops = buildCornerSynthesisOps(project, {
+      targetId,
+      property,
+      axes: uniqueAxes,
+    });
+    if (ops.length === 0) {
+      set({ statusMessage: "暂无可合成的多轴关键形" });
+      return;
+    }
+    get().commitOps(ops, `已完成 ${uniqueAxes.join(" × ")} 多维角点合成`);
   },
 
   updateWarpControlPoint: (warpId, index, canvasPt, transactionKey) => {
@@ -978,6 +1145,217 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
 
     get().commitOps(ops, "已调整姿态变形笼偏移", transactionKey);
+  },
+
+  updateMeshVertexDeltas: (meshId, updates, transactionKey) => {
+    const { project, paramOverrides } = get();
+    if (!project || updates.length === 0) return;
+    const node = project.nodes.find((n) => n.id === meshId);
+    if (!node || node.type !== "mesh") return;
+    const asset = project.assets[node.assetId];
+    if (!asset) return;
+    if (project.parameters.length === 0) {
+      set({ statusMessage: "请先添加至少一个驱动参数后再编辑顶点关键形" });
+      return;
+    }
+
+    const meshData = defaultMeshGenerator.generate(node, asset);
+    const vertexCount = getMeshVertexCount(node.meshSpec);
+
+    const paramMap = new Map(project.parameters.map((p) => [p.id, p]));
+    const effectiveParams: Record<string, number> = {};
+    for (const p of project.parameters) effectiveParams[p.id] = p.default;
+    for (const [k, v] of Object.entries(paramOverrides)) effectiveParams[k] = v;
+
+    const posedAxes = Object.keys(paramOverrides)
+      .filter((k) => {
+        const def = paramMap.get(k)?.default ?? 0;
+        return Math.abs(paramOverrides[k] - def) > 1e-6;
+      })
+      .sort();
+
+    const existingVds = project.keyforms.filter(
+      (kf) => kf.targetId === meshId && kf.property === "vertex_deltas",
+    );
+
+    const axisSet = new Set<string>(posedAxes);
+    for (const kf of existingVds) {
+      for (const k of Object.keys(kf.coords)) axisSet.add(k);
+    }
+    if (axisSet.size === 0) {
+      axisSet.add(project.parameters[0].id);
+    }
+    const axes = Array.from(axisSet).sort();
+
+    const ops: SceneOp[] = [];
+    const normalizedBindings: KeyformBinding[] = existingVds.map((kf) => {
+      const missing = axes.some((ax) => !(ax in kf.coords));
+      if (!missing) return kf;
+      const paddedCoords: Record<string, number> = {};
+      for (const ax of axes) {
+        paddedCoords[ax] =
+          ax in kf.coords ? kf.coords[ax] : round2(paramMap.get(ax)?.default ?? 0);
+      }
+      const updated: KeyformBinding = { ...kf, coords: paddedCoords };
+      ops.push({ op: "set_keyform", keyform: updated });
+      return updated;
+    });
+
+    const makeZeroDeltas = (): Vec2[] =>
+      Array.from({ length: vertexCount }, (): Vec2 => [0, 0]);
+
+    const usedIds = new Set<string>([
+      ...project.keyforms.map((k) => k.id),
+      ...normalizedBindings.map((k) => k.id),
+    ]);
+
+    if (normalizedBindings.length === 0 && posedAxes.length > 0) {
+      const restCoords: Record<string, number> = {};
+      for (const ax of axes) {
+        restCoords[ax] = round2(paramMap.get(ax)?.default ?? 0);
+      }
+      const restId = nextUniqueId(usedIds, `kf_${meshId}_vtx_rest`);
+      usedIds.add(restId);
+      const restKf: KeyformBinding = {
+        id: restId,
+        targetId: meshId,
+        property: "vertex_deltas",
+        coords: restCoords,
+        value: makeZeroDeltas(),
+      };
+      ops.push({ op: "set_keyform", keyform: restKf });
+      normalizedBindings.push(restKf);
+    }
+
+    const targetCoords: Record<string, number> = {};
+    for (const ax of axes) {
+      targetCoords[ax] = round2(effectiveParams[ax] ?? 0);
+    }
+
+    const match = normalizedBindings.find((kf) => coordsMatch(kf.coords, targetCoords));
+    let nextDeltas: Vec2[];
+    if (match && Array.isArray(match.value)) {
+      const prevArr = match.value as Vec2[];
+      nextDeltas = Array.from({ length: vertexCount }, (_, i): Vec2 => {
+        const p = prevArr[i];
+        return p ? [p[0], p[1]] : [0, 0];
+      });
+    } else {
+      const evaluated = evaluateKeyforms(normalizedBindings, effectiveParams).get(meshId)
+        ?.vertex_deltas;
+      if (Array.isArray(evaluated)) {
+        const prevArr = evaluated as Vec2[];
+        nextDeltas = Array.from({ length: vertexCount }, (_, i): Vec2 => {
+          const p = prevArr[i];
+          return p ? [round2(p[0]), round2(p[1])] : [0, 0];
+        });
+      } else {
+        nextDeltas = makeZeroDeltas();
+      }
+    }
+
+    const rt = new RigRuntime(project, getBuiltinModifierPlugins());
+    let applied = 0;
+    for (const { index, canvasPt } of updates) {
+      if (index < 0 || index >= vertexCount) continue;
+      const localPt = rt.canvasToMeshLocal(canvasPt, meshId, effectiveParams);
+      const restX = meshData.vertices[index * 2];
+      const restY = meshData.vertices[index * 2 + 1];
+      nextDeltas[index] = [round2(localPt[0] - restX), round2(localPt[1] - restY)];
+      applied++;
+    }
+    if (applied === 0) return;
+
+    if (match) {
+      ops.push({
+        op: "set_keyform",
+        keyform: { ...match, coords: targetCoords, value: nextDeltas },
+      });
+    } else {
+      const coordSlug = axes.map((a) => `${a}_${targetCoords[a]}`).join("_");
+      const id = nextUniqueId(usedIds, `kf_${meshId}_vtx_${coordSlug}`);
+      ops.push({
+        op: "set_keyform",
+        keyform: {
+          id,
+          targetId: meshId,
+          property: "vertex_deltas",
+          coords: targetCoords,
+          value: nextDeltas,
+        },
+      });
+    }
+
+    get().commitOps(
+      ops,
+      posedAxes.length > 0 ? "已调整姿态网格顶点偏移" : "已记录默认姿态网格顶点偏移",
+      transactionKey,
+    );
+  },
+
+  resetSelectedVertexDeltas: (meshId, indices) => {
+    const { project, paramOverrides } = get();
+    if (!project) return;
+    const node = project.nodes.find((n) => n.id === meshId);
+    if (!node || node.type !== "mesh") return;
+
+    const existingVds = project.keyforms.filter(
+      (kf) => kf.targetId === meshId && kf.property === "vertex_deltas",
+    );
+    if (existingVds.length === 0) {
+      set({ statusMessage: "当前姿态没有可归零的顶点偏移" });
+      return;
+    }
+
+    const paramMap = new Map(project.parameters.map((p) => [p.id, p]));
+    const effectiveParams: Record<string, number> = {};
+    for (const p of project.parameters) effectiveParams[p.id] = p.default;
+    for (const [k, v] of Object.entries(paramOverrides)) effectiveParams[k] = v;
+
+    const posedAxes = Object.keys(paramOverrides)
+      .filter((k) => Math.abs(paramOverrides[k] - (paramMap.get(k)?.default ?? 0)) > 1e-6)
+      .sort();
+
+    const axisSet = new Set<string>(posedAxes);
+    for (const kf of existingVds) {
+      for (const k of Object.keys(kf.coords)) axisSet.add(k);
+    }
+    const axes = Array.from(axisSet).sort();
+    const targetCoords: Record<string, number> = {};
+    for (const ax of axes) {
+      targetCoords[ax] = round2(effectiveParams[ax] ?? 0);
+    }
+
+    const match = existingVds.find((kf) => coordsMatch(kf.coords, targetCoords));
+    if (!match || !Array.isArray(match.value)) {
+      set({ statusMessage: "当前姿态没有可归零的顶点偏移" });
+      return;
+    }
+
+    const vertexCount = getMeshVertexCount(node.meshSpec);
+    const prevArr = match.value as Vec2[];
+    const nextDeltas: Vec2[] = Array.from({ length: vertexCount }, (_, i): Vec2 => {
+      const p = prevArr[i];
+      return p ? [p[0], p[1]] : [0, 0];
+    });
+    if (indices && indices.length > 0) {
+      for (const idx of indices) {
+        if (idx >= 0 && idx < vertexCount) {
+          nextDeltas[idx] = [0, 0];
+        }
+      }
+    } else {
+      for (let i = 0; i < vertexCount; i++) {
+        nextDeltas[i] = [0, 0];
+      }
+    }
+
+    get().commitOps(
+      [{ op: "set_keyform", keyform: { ...match, value: nextDeltas } }],
+      indices && indices.length > 0
+        ? `已归零 ${indices.length} 个顶点偏移`
+        : "已归零全部顶点偏移",
+    );
   },
 
   addParameter: (param) => {

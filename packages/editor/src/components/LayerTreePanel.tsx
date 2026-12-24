@@ -1,5 +1,24 @@
-import { BlendMode, SemanticRole } from "@openrig/spec";
+import {
+  BlendMode,
+  Color4,
+  DEFAULT_MULTIPLY_COLOR,
+  DEFAULT_SCREEN_COLOR,
+  SemanticRole,
+} from "@openrig/spec";
 import { buildUniformWarpGrid, useEditorStore } from "../store/editorStore.js";
+
+function hasCustomTint(c: Color4 | undefined, def: Color4): boolean {
+  if (!c) return false;
+  return c.some((v, i) => Math.abs(v - def[i]) > 1e-3);
+}
+
+function swatchHex(c: Color4): string {
+  const byte = (v: number) =>
+    Math.max(0, Math.min(255, Math.round(v * 255)))
+      .toString(16)
+      .padStart(2, "0");
+  return `#${byte(c[0])}${byte(c[1])}${byte(c[2])}`;
+}
 
 const ROLE_OPTIONS: Array<{ value: SemanticRole; label: string }> = [
   { value: "bg", label: "背景" },
@@ -103,6 +122,22 @@ export function LayerTreePanel() {
           const depth = getDepth(node.id);
           const isSel = node.id === selectedId;
           const isMesh = node.type === "mesh";
+          const hasMulTint =
+            node.type === "mesh" && hasCustomTint(node.multiplyColor, DEFAULT_MULTIPLY_COLOR);
+          const hasScrTint =
+            node.type === "mesh" && hasCustomTint(node.screenColor, DEFAULT_SCREEN_COLOR);
+          const hasTint = hasMulTint || hasScrTint;
+          const tintColor =
+            node.type === "mesh" && hasMulTint
+              ? swatchHex(node.multiplyColor!)
+              : node.type === "mesh" && hasScrTint
+                ? swatchHex(node.screenColor!)
+                : "#f472b6";
+          const hasVertexKfs =
+            isMesh &&
+            project.keyforms.some(
+              (k) => k.targetId === node.id && k.property === "vertex_deltas",
+            );
           const icon =
             node.type === "mesh"
               ? node.clipTo
@@ -141,6 +176,21 @@ export function LayerTreePanel() {
                   {icon}
                 </span>
                 <span className="truncate">{node.name}</span>
+                {hasTint && (
+                  <span
+                    className="inline-block h-2 w-2 shrink-0 rounded-full border border-[#0c1117]"
+                    style={{ background: tintColor }}
+                    title="已设置染色"
+                  />
+                )}
+                {hasVertexKfs && (
+                  <span
+                    className="shrink-0 rounded bg-[#38bdf8]/20 px-1 text-[9px] font-semibold text-[#38bdf8]"
+                    title="含顶点关键形"
+                  >
+                    V
+                  </span>
+                )}
               </div>
 
               <div className="flex shrink-0 items-center gap-0.5">

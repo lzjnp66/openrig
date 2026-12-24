@@ -1,19 +1,30 @@
 #!/usr/bin/env node
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { KeyformPropertySchema, SceneOpSchema } from "@openrig/spec";
+import {
+  Color4Schema,
+  KeyformCurveSchema,
+  KeyformPropertySchema,
+  KeyformValueSchema,
+  SceneOpSchema,
+  Vec2Schema,
+} from "@openrig/spec";
 import { z } from "zod";
 import {
   toolModifierBake,
+  toolNodeSetTint,
   toolProjectCreateDemo,
   toolProjectExportPlayer,
   toolProjectImport,
   toolProjectValidate,
   toolRenderContactSheet,
+  toolRenderPoseFrame,
   toolRigAutoSetup,
+  toolRigPatchKeyform,
   toolRigSynthesizeCorners,
   toolSceneApplyOps,
   toolSceneInspect,
+  toolSceneInspectAtlas,
 } from "./tools.js";
 
 const server = new McpServer({
@@ -41,9 +52,23 @@ server.tool(
 
 server.tool(
   "scene_inspect",
-  "Inspect project metadata, nodes, transforms, warp deformers, keyforms, physics, glue, modifiers, parameters, presets, and static validation diagnostics.",
+  "Inspect project metadata, assets, nodes (including tints and mesh vertexCount), transforms, warp deformers, keyforms, physics, glue, modifiers, parameters, presets, summary counts, and static validation diagnostics.",
   { projectDir: z.string() },
   async (args) => ok(toolSceneInspect(args)),
+);
+
+server.tool(
+  "scene_inspect_atlas",
+  "Simulate MaxRects texture atlas packing (pages, fillRatio, oversized fallback) and estimate standalone vs atlas WebGL2 draw calls, mask passes, and batch breaks for a pose.",
+  {
+    projectDir: z.string(),
+    maxSize: z.number().int().positive().optional(),
+    padding: z.number().int().nonnegative().optional(),
+    powerOfTwo: z.boolean().optional(),
+    pose: z.string().optional(),
+    overrides: z.record(z.string(), z.number()).optional(),
+  },
+  async (args) => ok(toolSceneInspectAtlas(args)),
 );
 
 server.tool(
@@ -61,14 +86,47 @@ server.tool(
 );
 
 server.tool(
-  "rig_synthesize_corners",
-  "Synthesize missing 2D corner keyforms from 1D axis bindings on (paramX, paramY) for a target node property.",
+  "node_set_tint",
+  "Set or clear premultiplied-safe multiplyColor/screenColor tints on a mesh node (pass null to reset) and return inverseOps for undo.",
+  {
+    projectDir: z.string(),
+    nodeId: z.string(),
+    multiplyColor: Color4Schema.nullable().optional(),
+    screenColor: Color4Schema.nullable().optional(),
+  },
+  async (args) => ok(toolNodeSetTint(args)),
+);
+
+server.tool(
+  "rig_patch_keyform",
+  "Create or patch a keyform binding (supports sparseDeltas for vertex_deltas/warp_deltas with optional auto-seeded rest pose, plus easing curve metadata).",
   {
     projectDir: z.string(),
     targetId: z.string(),
     property: KeyformPropertySchema,
-    paramX: z.string(),
-    paramY: z.string(),
+    coords: z.record(z.string(), z.number()),
+    value: KeyformValueSchema.optional(),
+    sparseDeltas: z.array(z.object({ index: z.number().int().nonnegative(), delta: Vec2Schema })).optional(),
+    curve: KeyformCurveSchema.nullable().optional(),
+    keyformId: z.string().optional(),
+    autoSeedRest: z.boolean().optional(),
+  },
+  async (args) => ok(toolRigPatchKeyform(args)),
+);
+
+server.tool(
+  "rig_synthesize_corners",
+  "Synthesize missing 2D or 3D+ corner keyforms from lower-dimensional bindings on (paramX, paramY) or axes[] for a target node property.",
+  {
+    projectDir: z.string(),
+    targetId: z.string(),
+    property: KeyformPropertySchema,
+    paramX: z.string().optional(),
+    paramY: z.string().optional(),
+    centerX: z.number().optional(),
+    centerY: z.number().optional(),
+    axes: z.array(z.string()).min(2).optional(),
+    centers: z.record(z.string(), z.number()).optional(),
   },
   async (args) => ok(toolRigSynthesizeCorners(args)),
 );
@@ -89,13 +147,30 @@ server.tool(
 
 server.tool(
   "render_contact_sheet",
-  "Headlessly render a multi-pose WebGL2 contact sheet PNG via host Chrome/Edge for visual self-verification.",
+  "Headlessly render a multi-pose WebGL2 contact sheet PNG via host Chrome/Edge for visual self-verification (supports ad-hoc poseOverrides and useAtlas toggle).",
   {
     projectDir: z.string(),
     outputPath: z.string().optional(),
     poses: z.array(z.string()).optional(),
+    poseOverrides: z.record(z.string(), z.record(z.string(), z.number())).optional(),
+    useAtlas: z.boolean().optional(),
   },
   async (args) => ok(await toolRenderContactSheet(args)),
+);
+
+server.tool(
+  "render_pose_frame",
+  "Headlessly render a single full-resolution WebGL2 pose frame PNG and return real render frame statistics (drawCalls, mainDrawCalls, maskPasses, textureBinds, batchedMeshes, atlasPages).",
+  {
+    projectDir: z.string(),
+    outputPath: z.string().optional(),
+    pose: z.string().optional(),
+    overrides: z.record(z.string(), z.number()).optional(),
+    width: z.number().int().positive().optional(),
+    height: z.number().int().positive().optional(),
+    useAtlas: z.boolean().optional(),
+  },
+  async (args) => ok(await toolRenderPoseFrame(args)),
 );
 
 server.tool(

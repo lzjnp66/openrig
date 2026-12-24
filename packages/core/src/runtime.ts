@@ -215,6 +215,39 @@ export function canvasToWarpLocal(
 }
 
 /**
+ * Transforms a canvas-space point into the local rest space of `meshId`
+ * (relative to `node.position`, matching `meshData.vertices` + `vertex_deltas`)
+ * by inverting the mesh's own evaluated transform and its ancestor deformer chain.
+ */
+export function canvasToMeshLocal(
+  canvasPt: Vec2,
+  meshId: string,
+  project: OpenRigProject,
+  paramValues: Record<string, number> = {},
+): Vec2 {
+  const fullParams: Record<string, number> = {};
+  for (const p of project.parameters) fullParams[p.id] = p.default;
+  for (const [k, v] of Object.entries(paramValues)) fullParams[k] = v;
+
+  const evaluatedProps = evaluateKeyforms(project.keyforms, fullParams);
+  const nodeMap = new Map<string, SceneNode>();
+  for (const n of project.nodes) nodeMap.set(n.id, n);
+
+  const node = nodeMap.get(meshId);
+  if (!node || node.type !== "mesh") {
+    return [canvasPt[0], canvasPt[1]];
+  }
+
+  const evalStepMap = buildEvalStepMap(project.nodes, project.assets, evaluatedProps);
+  const ownStep = evalStepMap.get(meshId);
+  const ancestors = collectAncestorChain(meshId, nodeMap, evalStepMap);
+  const fullChain = ownStep ? [ownStep, ...ancestors] : ancestors;
+  const preTransform =
+    fullChain.length > 0 ? invertDeformerChain(canvasPt, fullChain) : ([canvasPt[0], canvasPt[1]] as Vec2);
+  return [preTransform[0] - node.position[0], preTransform[1] - node.position[1]];
+}
+
+/**
  * Automatically discovers matching seam vertex pairs between two evaluated meshes
  * within `maxDistancePx`.
  */
@@ -325,6 +358,33 @@ export class RigRuntime {
     const chain = collectAncestorChain(warpId, nodeMap, evalStepMap);
     if (chain.length === 0) return [canvasPt[0], canvasPt[1]];
     return invertDeformerChain(canvasPt, chain);
+  }
+
+  canvasToMeshLocal(
+    canvasPt: Vec2,
+    meshId: string,
+    paramValues: Record<string, number> = {},
+  ): Vec2 {
+    const fullParams: Record<string, number> = {};
+    for (const p of this.compiledParams) fullParams[p.id] = p.default;
+    for (const [k, v] of Object.entries(paramValues)) fullParams[k] = v;
+
+    const evaluatedProps = evaluateKeyforms(this.compiledKeyforms, fullParams);
+    const nodeMap = new Map<string, SceneNode>();
+    for (const n of this.compiledNodes) nodeMap.set(n.id, n);
+
+    const node = nodeMap.get(meshId);
+    if (!node || node.type !== "mesh") {
+      return [canvasPt[0], canvasPt[1]];
+    }
+
+    const evalStepMap = buildEvalStepMap(this.compiledNodes, this.project.assets, evaluatedProps);
+    const ownStep = evalStepMap.get(meshId);
+    const ancestors = collectAncestorChain(meshId, nodeMap, evalStepMap);
+    const fullChain = ownStep ? [ownStep, ...ancestors] : ancestors;
+    const preTransform =
+      fullChain.length > 0 ? invertDeformerChain(canvasPt, fullChain) : ([canvasPt[0], canvasPt[1]] as Vec2);
+    return [preTransform[0] - node.position[0], preTransform[1] - node.position[1]];
   }
 
   private rebuild(): void {

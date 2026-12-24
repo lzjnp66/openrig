@@ -20,6 +20,8 @@ function resetStore() {
     webcamTracking: false,
     micLipSync: false,
     showWireframe: false,
+    vertexEditMode: false,
+    selectedVertexIndices: [],
     paramOverrides: {},
     liveSyncConnected: false,
     statusMessage: "",
@@ -396,5 +398,232 @@ describe("@openrig/editor store v0.2", () => {
     const rt = new RigRuntime(useEditorStore.getState().project!, getBuiltinModifierPlugins());
     const frame = rt.step(0.016, { ParamMouthOpenY: 1 }, false);
     expect(frame.meshes.length).toBe(13);
+  });
+
+  it("supports multi-vertex vertex_deltas drag with auto-seeded rest, transaction undo/redo, and resetSelectedVertexDeltas", async () => {
+    await useEditorStore.getState().loadDemoProject(fakeEncoder);
+    const store = useEditorStore.getState();
+
+    // Activate vertex edit mode on head (forces advanced + wireframe)
+    store.setSelectedNode("head");
+    store.setVertexEditMode(true);
+    expect(useEditorStore.getState().vertexEditMode).toBe(true);
+    expect(useEditorStore.getState().mode).toBe("advanced");
+    expect(useEditorStore.getState().showWireframe).toBe(true);
+
+    // Select vertices [0, 4] and pose ParamAngleX = 30
+    useEditorStore.getState().setSelectedVertexIndices([4, 0, 4, -1]);
+    expect(useEditorStore.getState().selectedVertexIndices).toEqual([0, 4]);
+    useEditorStore.getState().setParamOverride("ParamAngleX", 30);
+
+    const projectBefore = useEditorStore.getState().project!;
+    const rtBefore = new RigRuntime(projectBefore, getBuiltinModifierPlugins());
+    const frameBefore = rtBefore.step(0, { ParamAngleX: 30 }, false);
+    const headBefore = frameBefore.meshes.find((m) => m.nodeId === "head")!;
+    const v0Start: Vec2 = [headBefore.vertices[0], headBefore.vertices[1]];
+    const v4Start: Vec2 = [headBefore.vertices[4 * 2], headBefore.vertices[4 * 2 + 1]];
+
+    const undoCountBefore = useEditorStore.getState().undoStack.length;
+
+    // Continuous drag across 2 steps with identical transactionKey
+    useEditorStore.getState().updateMeshVertexDeltas(
+      "head",
+      [
+        { index: 0, canvasPt: [v0Start[0] + 6, v0Start[1] - 4] },
+        { index: 4, canvasPt: [v4Start[0] + 6, v4Start[1] - 4] },
+      ],
+      "vtx_tx_1",
+    );
+    useEditorStore.getState().updateMeshVertexDeltas(
+      "head",
+      [
+        { index: 0, canvasPt: [v0Start[0] + 12, v0Start[1] - 8] },
+        { index: 4, canvasPt: [v4Start[0] + 12, v4Start[1] - 8] },
+      ],
+      "vtx_tx_1",
+    );
+    useEditorStore.getState().endTransaction();
+
+    const afterDrag = useEditorStore.getState();
+    expect(afterDrag.undoStack.length).toBe(undoCountBefore + 1);
+    expect(afterDrag.validation.ok).toBe(true);
+
+    const vds = afterDrag.project!.keyforms.filter(
+      (k) => k.targetId === "head" && k.property === "vertex_deltas",
+    );
+    expect(vds.length).toBe(2); // auto-seeded rest + posed ParamAngleX=30
+    const restKf = vds.find((k) => k.coords.ParamAngleX === 0)!;
+    const posedKf = vds.find((k) => k.coords.ParamAngleX === 30)!;
+    expect(restKf).toBeDefined();
+    expect((restKf.value as Vec2[])[0]).toEqual([0, 0]);
+    expect(posedKf).toBeDefined();
+    expect((posedKf.value as Vec2[])[1]).toEqual([0, 0]);
+
+    // Forward round-trip through RigRuntime (including mod_head_parallax translation & roll) matches cursor target
+    const rtAfter = new RigRuntime(afterDrag.project!, getBuiltinModifierPlugins());
+    const headAfter = rtAfter.step(0, { ParamAngleX: 30 }, false).meshes.find((m) => m.nodeId === "head")!;
+    expect(headAfter.vertices[0]).toBeCloseTo(v0Start[0] + 12, 1);
+    expect(headAfter.vertices[1]).toBeCloseTo(v0Start[1] - 8, 1);
+    expect(headAfter.vertices[4 * 2]).toBeCloseTo(v4Start[0] + 12, 1);
+    expect(headAfter.vertices[4 * 2 + 1]).toBeCloseTo(v4Start[1] - 8, 1);
+
+    const savedV0 = [...(posedKf.value as Vec2[])[0]] as Vec2;
+    const savedV4 = [...(posedKf.value as Vec2[])[4]] as Vec2;
+    expect(Math.hypot(savedV0[0], savedV0[1])).toBeGreaterThan(10);
+
+    // Reset only vertex 0 (keep vertex 4 intact)
+    useEditorStore.getState().resetSelectedVertexDeltas("head", [0]);
+    const afterReset = useEditorStore
+      .getState()
+      .project!.keyforms.find((k) => k.id === posedKf.id)!;
+    expect((afterReset.value as Vec2[])[0]).toEqual([0, 0]);
+    expect((afterReset.value as Vec2[])[4]).toEqual(savedV4);
+
+    // Undo reset -> vertex 0 restored
+    useEditorStore.getState().undo();
+    const afterUndoReset = useEditorStore
+      .getState()
+      .project!.keyforms.find((k) => k.id === posedKf.id)!;
+    expect((afterUndoReset.value as Vec2[])[0]).toEqual(savedV0);
+
+    // Single undo reverts entire drag including auto-seeded rest keyform
+    useEditorStore.getState().undo();
+    expect(
+      useEditorStore
+        .getState()
+        .project!.keyforms.filter((k) => k.targetId === "head" && k.property === "vertex_deltas"),
+    ).toHaveLength(0);
+
+    // Redo restores both keyforms
+    useEditorStore.getState().redo();
+    expect(
+      useEditorStore
+        .getState()
+        .project!.keyforms.filter((k) => k.targetId === "head" && k.property === "vertex_deltas"),
+    ).toHaveLength(2);
+
+    // Exiting vertex edit mode clears selection; switching node also clears selection
+    useEditorStore.getState().setSelectedNode("body");
+    expect(useEditorStore.getState().selectedVertexIndices).toEqual([]);
+    useEditorStore.getState().setMode("beginner");
+    expect(useEditorStore.getState().vertexEditMode).toBe(false);
+  });
+
+  it("syncs node multiplyColor/screenColor tints into RigRuntime with merged transaction undo/redo", async () => {
+    await useEditorStore.getState().loadDemoProject(fakeEncoder);
+
+    useEditorStore
+      .getState()
+      .setNodeTint("head", { multiplyColor: [0.9, 0.85, 0.95, 1] }, "tint_mul_head");
+    useEditorStore
+      .getState()
+      .setNodeTint("head", { multiplyColor: [0.8, 0.7, 0.9, 1] }, "tint_mul_head");
+    useEditorStore.getState().endTransaction();
+
+    expect(useEditorStore.getState().undoStack.length).toBe(1);
+    expect(useEditorStore.getState().validation.ok).toBe(true);
+
+    useEditorStore
+      .getState()
+      .setNodeTint("head", { screenColor: [0.35, 0.1, 0.12, 0] }, "tint_scr_head");
+    useEditorStore.getState().endTransaction();
+    expect(useEditorStore.getState().undoStack.length).toBe(2);
+
+    const rt = new RigRuntime(useEditorStore.getState().project!, getBuiltinModifierPlugins());
+    const headMesh = rt.step(0, {}, false).meshes.find((m) => m.nodeId === "head")!;
+    expect(headMesh.multiplyColor).toEqual([0.8, 0.7, 0.9, 1]);
+    expect(headMesh.screenColor).toEqual([0.35, 0.1, 0.12, 0]);
+
+    // Reset multiplyColor to null (removes optional field)
+    useEditorStore.getState().setNodeTint("head", { multiplyColor: null });
+    const headNodeAfterClear = useEditorStore
+      .getState()
+      .project!.nodes.find((n) => n.id === "head") as { multiplyColor?: number[]; screenColor?: number[] };
+    expect(headNodeAfterClear.multiplyColor).toBeUndefined();
+    expect(headNodeAfterClear.screenColor).toEqual([0.35, 0.1, 0.12, 0]);
+
+    // Undo clear -> multiplyColor restored
+    useEditorStore.getState().undo();
+    const headNodeRestored = useEditorStore
+      .getState()
+      .project!.nodes.find((n) => n.id === "head") as { multiplyColor?: number[] };
+    expect(headNodeRestored.multiplyColor).toEqual([0.8, 0.7, 0.9, 1]);
+
+    // Undo screenColor -> screenColor removed
+    useEditorStore.getState().undo();
+    const headNodeNoScr = useEditorStore
+      .getState()
+      .project!.nodes.find((n) => n.id === "head") as { screenColor?: number[] };
+    expect(headNodeNoScr.screenColor).toBeUndefined();
+
+    // Redo screenColor
+    useEditorStore.getState().redo();
+    const headNodeRedone = useEditorStore
+      .getState()
+      .project!.nodes.find((n) => n.id === "head") as { screenColor?: number[] };
+    expect(headNodeRedone.screenColor).toEqual([0.35, 0.1, 0.12, 0]);
+  });
+
+  it("edits keyform curves and tint values with transaction undo/redo", async () => {
+    await useEditorStore.getState().loadDemoProject(fakeEncoder);
+
+    useEditorStore
+      .getState()
+      .recordKeyform("head", "screenColor", { ParamAngleX: 30 }, [0.2, 0.05, 0.05, 0]);
+    const kfId = useEditorStore
+      .getState()
+      .project!.keyforms.find((k) => k.targetId === "head" && k.property === "screenColor")!.id;
+    expect(useEditorStore.getState().undoStack.length).toBe(1);
+
+    // Preset curve
+    useEditorStore.getState().updateKeyformCurve(kfId, "ease_in_out");
+    expect(useEditorStore.getState().project!.keyforms.find((k) => k.id === kfId)!.curve).toBe(
+      "ease_in_out",
+    );
+    expect(useEditorStore.getState().undoStack.length).toBe(2);
+
+    // Continuous custom bezier drags merged into 1 undo step
+    useEditorStore
+      .getState()
+      .updateKeyformCurve(kfId, [0.2, 0.1, 0.8, 0.9], `curve_${kfId}`);
+    useEditorStore
+      .getState()
+      .updateKeyformCurve(kfId, [0.34, 1.32, 0.64, 1], `curve_${kfId}`);
+    useEditorStore.getState().endTransaction();
+    expect(useEditorStore.getState().undoStack.length).toBe(3);
+    expect(useEditorStore.getState().project!.keyforms.find((k) => k.id === kfId)!.curve).toEqual([
+      0.34, 1.32, 0.64, 1,
+    ]);
+
+    // Continuous tint keyform value edits merged into 1 undo step
+    useEditorStore
+      .getState()
+      .updateKeyformValue(kfId, [0.3, 0.1, 0.1, 0], `kf_val_${kfId}`);
+    useEditorStore
+      .getState()
+      .updateKeyformValue(kfId, [0.45, 0.12, 0.12, 0], `kf_val_${kfId}`);
+    useEditorStore.getState().endTransaction();
+    expect(useEditorStore.getState().undoStack.length).toBe(4);
+    expect(useEditorStore.getState().validation.ok).toBe(true);
+    expect(useEditorStore.getState().project!.keyforms.find((k) => k.id === kfId)!.value).toEqual([
+      0.45, 0.12, 0.12, 0,
+    ]);
+
+    // Clear curve
+    useEditorStore.getState().updateKeyformCurve(kfId, undefined);
+    expect(
+      useEditorStore.getState().project!.keyforms.find((k) => k.id === kfId)!.curve,
+    ).toBeUndefined();
+
+    // Undo clear -> bezier back; undo bezier -> ease_in_out after undoing value edit
+    useEditorStore.getState().undo(); // restores value edit state with bezier curve
+    useEditorStore.getState().undo(); // reverts merged value edit -> [0.2, 0.05, 0.05, 0]
+    expect(useEditorStore.getState().project!.keyforms.find((k) => k.id === kfId)!.value).toEqual([
+      0.2, 0.05, 0.05, 0,
+    ]);
+    useEditorStore.getState().undo(); // reverts merged bezier drag -> ease_in_out
+    expect(useEditorStore.getState().project!.keyforms.find((k) => k.id === kfId)!.curve).toBe(
+      "ease_in_out",
+    );
   });
 });
