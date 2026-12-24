@@ -162,6 +162,8 @@ interface EditorState {
   activePose: string;
   autoAnimate: boolean;
   mouseTracking: boolean;
+  webcamTracking: boolean;
+  micLipSync: boolean;
   showWireframe: boolean;
   paramOverrides: Record<string, number>;
   liveSyncConnected: boolean;
@@ -177,6 +179,8 @@ interface EditorState {
   setPose: (pose: string) => void;
   setAutoAnimate: (on: boolean) => void;
   setMouseTracking: (on: boolean) => void;
+  setWebcamTracking: (on: boolean) => void;
+  setMicLipSync: (on: boolean) => void;
   setShowWireframe: (on: boolean) => void;
   setParamOverride: (paramId: string, value: number) => void;
   resetParamOverrides: () => void;
@@ -287,6 +291,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   activePose: "idle",
   autoAnimate: true,
   mouseTracking: true,
+  webcamTracking: false,
+  micLipSync: false,
   showWireframe: false,
   paramOverrides: {},
   liveSyncConnected: false,
@@ -348,6 +354,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   setAutoAnimate: (autoAnimate) => set({ autoAnimate }),
   setMouseTracking: (mouseTracking) => set({ mouseTracking }),
+  setWebcamTracking: (webcamTracking) => set({ webcamTracking }),
+  setMicLipSync: (micLipSync) => set({ micLipSync }),
   setShowWireframe: (showWireframe) => set({ showWireframe }),
 
   setParamOverride: (paramId, value) =>

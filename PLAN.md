@@ -1,22 +1,22 @@
 # OpenRig 开发路线图看板（Planning Kanban）
 
-> **当前基线**：`v0.2.0` + `M0`（`cac1599` / `79d8c6d` 基线上完成 M0）· **Next Up: M1**
+> **当前基线**：`v0.2.0` + `M0` + `M1`（`90056aa` 基线上完成 M1）· **Next Up: M2**
 > 详细技术规格、代码审计积压与版本演进红线见 [docs/roadmap.md](./docs/roadmap.md)。
 
 ## v0.2.0 已验证基线
 
 - **Workspace 构建**：8 个包全部构建通过（`@openrig/spec`、`@openrig/core`、`@openrig/modifiers`、`@openrig/importers`、`@openrig/renderer-webgl`、`@openrig/cli`、`@openrig/mcp`、`@openrig/editor`）及 Agent SOP `skills/openrig-artist/SKILL.md`。
-- **测试基线**：Vitest **9 files / 50 tests** 全量通过（`spec` 7 / `core` 8 / `importers` 6 / `modifiers` 5 / `renderer-webgl` 8 / `editor` 8 / `cli` 3+3 / `mcp` 2）。
+- **测试基线**：Vitest **10 files / 56 tests** 全量通过（`spec` 7 / `core` 8 / `importers` 6 / `modifiers` 5 / `renderer-webgl` 8+5 / `editor` 9 / `cli` 3+3 / `mcp` 2）。
 
 ## 里程碑状态总表（M0 → M1 → M2 → M3/M4 → M5/M6）
 
-**Next Up: M1**
+**Next Up: M2**
 
 | Milestone | Phase | Status | Core Scope | Target Packages |
 | :--- | :--- | :--- | :--- | :--- |
 | **M0** | 工程卫生与开箱交付 | `Done` | 已联网 `pnpm install` 还原 `@openrig/importers` workspace Junction；已落地 `openrig export --single-file` 单文件内联与 GitHub Actions CI/Pages 工作流；`vite.config.ts` 已支持相对路径/`VITE_BASE_PATH` | `@openrig/editor`, `@openrig/renderer-webgl`, `@openrig/cli`, `@openrig/mcp` |
-| **M1** | 实时驱动与交互层 | **Next Up** (`Pending`) | 抽象 `ParameterDriver` 契约，保持 `@openrig/core` 零 DOM / 零 ML；在浏览器宿主层按需懒加载 MediaPipe 面捕、眼动与麦克风口型驱动 | `@openrig/renderer-webgl`, `@openrig/editor`, `@openrig/core` |
-| **M2** | 美术管线与 PSD 兼容性 | `Planned` | 修复 `collectLeafLayers` 跨组剪贴泄漏（含浏览器端同步）；补全 `ParamAngleZ`、`ParamMouthOpenY`、`ParamMouthForm`、`ParamEyeBallX`/`ParamEyeBallY` 默认参数；增强双语自动绑定 | `@openrig/importers`, `@openrig/editor` |
+| **M1** | 实时驱动与交互层 | `Done` | 已抽象 `ParameterDriver` 与 `DriverBlender`（`@openrig/core` 与 `@openrig/modifiers` 保持零 DOM / 零 ML）；已在浏览器宿主层按需懒加载 MediaPipe 面捕与 Web Audio 麦克风口型驱动并接入独立播放器与编辑器 | `@openrig/renderer-webgl`, `@openrig/editor`, `@openrig/core` |
+| **M2** | 美术管线与 PSD 兼容性 | **Next Up** (`Pending`) | 修复 `collectLeafLayers` 跨组剪贴泄漏（含浏览器端同步）；补全 `ParamAngleZ`、`ParamMouthOpenY`、`ParamMouthForm`、`ParamEyeBallX`/`ParamEyeBallY` 默认参数；增强双语自动绑定 | `@openrig/importers`, `@openrig/editor` |
 | **M3** | 核心变形与曲线精度 | `Planned` | 扩展 `KeyformPropertySchema` 支持 `vertex_deltas` 与 `drawOrder` 关键形及 `migrateProject` 无损升级；扩展 3D+ 多角合成与非线性插值曲线 | `@openrig/spec`, `@openrig/core` |
 | **M4** | 渲染管线与性能优化 | `Planned` | `FRAG_MESH_SRC` 增加预乘安全的 `u_multiplyColor` / `u_screenColor` 染色；实现纹理图集打包（Texture Atlas）与合批渲染 | `@openrig/renderer-webgl` |
 | **M5** | 编辑器与 Agent 生态 | `Planned` | Studio 曲线与网格顶点精修交互体验升级；打通 `@openrig/mcp` 与 `skills/openrig-artist/SKILL.md` 端到端精修闭环 | `@openrig/editor`, `@openrig/mcp`, `skills/openrig-artist` |
@@ -31,7 +31,7 @@ pnpm typecheck   # 沙箱回退: node ./scripts/workspace-run.mjs typecheck
 # 全仓构建（8 个 Workspace 包）
 pnpm build       # 沙箱回退: node ./scripts/workspace-run.mjs build
 
-# 全量 Vitest 测试（基线: 9 files / 50 tests）
+# 全量 Vitest 测试（基线: 10 files / 56 tests）
 pnpm test        # 沙箱回退: node ./node_modules/vitest/vitest.mjs run
 ```
 

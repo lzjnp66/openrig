@@ -13,6 +13,10 @@
     "./renderer": {
       "types": "./dist/renderer.d.ts",
       "default": "./dist/renderer.js"
+    },
+    "./drivers": {
+      "types": "./dist/drivers/index.d.ts",
+      "default": "./dist/drivers/index.js"
     }
   },
   "files": [

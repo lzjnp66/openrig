@@ -1,6 +1,14 @@
 import { RigRuntime } from "@openrig/core";
 import { getBuiltinModifierPlugins } from "@openrig/modifiers";
 import { OpenRigProject } from "@openrig/spec";
+import {
+  DriverBlender,
+  MicLipSyncDriver,
+  MouseGazeDriver,
+  ParameterDriver,
+  PresetBlendDriver,
+  WebcamFaceDriver,
+} from "./drivers/index.js";
 import { WebGL2RigRenderer } from "./renderer.js";
 
 export interface EmbeddedRigBootData {
@@ -13,6 +21,10 @@ export interface EmbeddedRigBootData {
 export interface LiveLoopHandle {
   setTracking(on: boolean): void;
   setPose(overrides: Record<string, number> | null): void;
+  setWebcamTracking(on: boolean): Promise<boolean>;
+  setMicLipSync(on: boolean): Promise<boolean>;
+  addDriver(driver: ParameterDriver): void;
+  removeDriver(driverId: string): void;
   dispose(): void;
 }
 
@@ -59,34 +71,27 @@ export async function createEmbeddedPlayer(
     },
     startLiveLoop(options?: { transparent?: boolean; onStatus?: (text: string) => void }): LiveLoopHandle {
       const transparent = options?.transparent ?? false;
-      let targetX = 0;
-      let targetY = 0;
-      let curX = 0;
-      let curY = 0;
+      const blender = new DriverBlender(data.project.parameters, { smoothingHz: 14 });
+      const mouseDriver = new MouseGazeDriver({ priority: 10, attachWindowListener: true });
+      const presetDriver = new PresetBlendDriver({ priority: 50 });
+      const webcamDriver = new WebcamFaceDriver({ priority: 30 });
+      const micDriver = new MicLipSyncDriver({ priority: 40 });
+      const customDrivers = new Map<string, ParameterDriver>();
+
       let tracking = true;
-      let activeOverrides: Record<string, number> | null = null;
+      let disposed = false;
       let rafId = 0;
       let lastTs = performance.now();
 
-      const onMove = (e: PointerEvent) => {
-        if (!tracking) return;
-        const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
-        const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
-        targetX = Math.max(-30, Math.min(30, nx * 30));
-        targetY = Math.max(-30, Math.min(30, ny * 30));
-      };
-      window.addEventListener("pointermove", onMove);
+      blender.addDriver(mouseDriver);
+      blender.addDriver(presetDriver);
+      void mouseDriver.connect();
 
       const tick = (now: number) => {
+        if (disposed) return;
         const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
         lastTs = now;
-        curX += (targetX - curX) * Math.min(1, dt * 8);
-        curY += (targetY - curY) * Math.min(1, dt * 8);
-        const stepOverrides: Record<string, number> = {
-          ParamAngleX: curX,
-          ParamAngleY: curY,
-          ...(activeOverrides ?? {}),
-        };
+        const stepOverrides = blender.step(dt);
         const frame = runtime.step(dt, stepOverrides, true);
         renderer.render(frame, {
           clearColor: transparent ? [0, 0, 0, 0] : [0.08, 0.09, 0.11, 1],
@@ -98,18 +103,90 @@ export async function createEmbeddedPlayer(
       return {
         setTracking(on: boolean) {
           tracking = on;
-          if (!on) {
-            targetX = 0;
-            targetY = 0;
+          if (on) {
+            void mouseDriver.connect();
+          } else {
+            mouseDriver.dispose();
           }
           options?.onStatus?.(on ? "视线跟随已开启" : "视线跟随已暂停");
         },
         setPose(overrides: Record<string, number> | null) {
-          activeOverrides = overrides ? { ...overrides } : null;
+          presetDriver.setPreset(overrides);
+        },
+        async setWebcamTracking(on: boolean): Promise<boolean> {
+          if (!on) {
+            webcamDriver.dispose();
+            blender.removeDriver(webcamDriver.id);
+            options?.onStatus?.("摄像头面捕已关闭");
+            return true;
+          }
+          options?.onStatus?.("正在启用摄像头面捕…");
+          try {
+            await webcamDriver.connect();
+            if (disposed) {
+              webcamDriver.dispose();
+              return false;
+            }
+            blender.addDriver(webcamDriver);
+            options?.onStatus?.("摄像头面捕已开启");
+            return true;
+          } catch {
+            webcamDriver.dispose();
+            blender.removeDriver(webcamDriver.id);
+            if (tracking && mouseDriver.getStatus() !== "active") {
+              void mouseDriver.connect();
+            }
+            options?.onStatus?.("摄像头面捕启用失败，已回退至视线跟随");
+            return false;
+          }
+        },
+        async setMicLipSync(on: boolean): Promise<boolean> {
+          if (!on) {
+            micDriver.dispose();
+            blender.removeDriver(micDriver.id);
+            options?.onStatus?.("麦克风口型已关闭");
+            return true;
+          }
+          options?.onStatus?.("正在启用麦克风口型…");
+          try {
+            await micDriver.connect();
+            if (disposed) {
+              micDriver.dispose();
+              return false;
+            }
+            blender.addDriver(micDriver);
+            options?.onStatus?.("麦克风口型已开启");
+            return true;
+          } catch {
+            micDriver.dispose();
+            blender.removeDriver(micDriver.id);
+            options?.onStatus?.("麦克风口型启用失败");
+            return false;
+          }
+        },
+        addDriver(driver: ParameterDriver) {
+          customDrivers.set(driver.id, driver);
+          blender.addDriver(driver);
+        },
+        removeDriver(driverId: string) {
+          const existing = customDrivers.get(driverId);
+          if (existing) {
+            existing.dispose();
+            customDrivers.delete(driverId);
+          }
+          blender.removeDriver(driverId);
         },
         dispose() {
+          disposed = true;
           cancelAnimationFrame(rafId);
-          window.removeEventListener("pointermove", onMove);
+          mouseDriver.dispose();
+          webcamDriver.dispose();
+          micDriver.dispose();
+          presetDriver.dispose();
+          for (const d of customDrivers.values()) {
+            d.dispose();
+          }
+          customDrivers.clear();
           renderer.dispose();
         },
       };
@@ -121,4 +198,9 @@ export async function createEmbeddedPlayer(
 (globalThis as Record<string, unknown>).OpenRigPlayer = {
   createEmbeddedPlayer,
   WebGL2RigRenderer,
+  DriverBlender,
+  MouseGazeDriver,
+  MicLipSyncDriver,
+  WebcamFaceDriver,
+  PresetBlendDriver,
 };

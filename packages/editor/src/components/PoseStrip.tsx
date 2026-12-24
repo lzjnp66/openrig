@@ -18,9 +18,13 @@ export function PoseStrip() {
   const project = useEditorStore((s) => s.project);
   const activePose = useEditorStore((s) => s.activePose);
   const mouseTracking = useEditorStore((s) => s.mouseTracking);
+  const webcamTracking = useEditorStore((s) => s.webcamTracking);
+  const micLipSync = useEditorStore((s) => s.micLipSync);
   const statusMessage = useEditorStore((s) => s.statusMessage);
   const setPose = useEditorStore((s) => s.setPose);
   const setMouseTracking = useEditorStore((s) => s.setMouseTracking);
+  const setWebcamTracking = useEditorStore((s) => s.setWebcamTracking);
+  const setMicLipSync = useEditorStore((s) => s.setMicLipSync);
   const savePreset = useEditorStore((s) => s.savePreset);
   const removePreset = useEditorStore((s) => s.removePreset);
 
@@ -129,6 +133,22 @@ export function PoseStrip() {
             onChange={(e) => setMouseTracking(e.target.checked)}
           />
           <span>视线跟随</span>
+        </label>
+        <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-[#c8cfd9] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={webcamTracking}
+            onChange={(e) => setWebcamTracking(e.target.checked)}
+          />
+          <span>摄像头面捕</span>
+        </label>
+        <label className="flex shrink-0 items-center gap-1.5 text-[11px] text-[#c8cfd9] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={micLipSync}
+            onChange={(e) => setMicLipSync(e.target.checked)}
+          />
+          <span>麦克风口型</span>
         </label>
       </div>
 

@@ -17,6 +17,8 @@ function resetStore() {
     activePose: "idle",
     autoAnimate: true,
     mouseTracking: true,
+    webcamTracking: false,
+    micLipSync: false,
     showWireframe: false,
     paramOverrides: {},
     liveSyncConnected: false,
@@ -371,6 +373,22 @@ describe("@openrig/editor store v0.2", () => {
     expect(st.project?.glue).toEqual([]);
     expect(st.assetUrls).toEqual({ a: "/project/a.png" });
     expect(st.validation.ok).toBe(true);
+  });
+
+  it("defaults webcamTracking and micLipSync to false and toggles cleanly", () => {
+    const initial = useEditorStore.getState();
+    expect(initial.webcamTracking).toBe(false);
+    expect(initial.micLipSync).toBe(false);
+
+    initial.setWebcamTracking(true);
+    initial.setMicLipSync(true);
+    expect(useEditorStore.getState().webcamTracking).toBe(true);
+    expect(useEditorStore.getState().micLipSync).toBe(true);
+
+    initial.setWebcamTracking(false);
+    initial.setMicLipSync(false);
+    expect(useEditorStore.getState().webcamTracking).toBe(false);
+    expect(useEditorStore.getState().micLipSync).toBe(false);
   });
 
   it("evaluates runtime cleanly after store mutations", async () => {

@@ -88,6 +88,10 @@ describe("@openrig/renderer-webgl", () => {
     // HUD controls & transparent mode rule
     expect(html).toContain('id="hud"');
     expect(html).toContain("body.transparent #hud { display: none; }");
+    expect(html).toContain('id="toggle-webcam"');
+    expect(html).toContain('id="toggle-mic"');
+    expect(html).toContain("setWebcamTracking");
+    expect(html).toContain("setMicLipSync");
     expect(html).toContain("待机/跟随");
     expect(html).toContain("重置姿态");
 
@@ -219,6 +223,10 @@ describe("@openrig/renderer-webgl", () => {
     expect(html).toContain("data:image/png;base64,");
     expect(html).toContain("OpenRigPlayer");
     expect(html).toContain('id="hud"');
+    expect(html).toContain('id="toggle-webcam"');
+    expect(html).toContain('id="toggle-mic"');
+    expect(html).toContain("setWebcamTracking");
+    expect(html).toContain("setMicLipSync");
     expect(html).toContain("body.transparent #hud { display: none; }");
     expect(html).toContain('data-preset="default"');
     expect(html).toContain('data-preset="smile"');

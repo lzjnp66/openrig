@@ -185,7 +185,8 @@ export function exportStandalonePlayer(
       font-size: 12px;
     }
     button:hover { border-color: #38bdf8; }
-    button.preset-pill.active {
+    button.preset-pill.active,
+    button.driver-toggle.active {
       border-color: #38bdf8;
       background: #1e3a5f;
       color: #e0f2fe;
@@ -201,6 +202,8 @@ export function exportStandalonePlayer(
     <div class="hud-group">
       <span id="status">视线跟随已开启</span>
       <button id="toggle" type="button">待机/跟随：开启</button>
+      <button id="toggle-webcam" class="driver-toggle" type="button">摄像头面捕：关</button>
+      <button id="toggle-mic" class="driver-toggle" type="button">麦克风口型：关</button>
       <button id="reset-pose" type="button">重置姿态</button>
     </div>
   </div>
@@ -232,9 +235,13 @@ export function exportStandalonePlayer(
 
       const statusEl = document.getElementById("status");
       const toggleBtn = document.getElementById("toggle");
+      const webcamBtn = document.getElementById("toggle-webcam");
+      const micBtn = document.getElementById("toggle-mic");
       const resetBtn = document.getElementById("reset-pose");
       const pillsContainer = document.getElementById("preset-pills");
       let tracking = true;
+      let webcamOn = false;
+      let micOn = false;
       let activePreset = null;
 
       const loop = player.startLiveLoop({
@@ -267,6 +274,38 @@ export function exportStandalonePlayer(
         tracking = !tracking;
         loop.setTracking(tracking);
         toggleBtn.textContent = tracking ? "待机/跟随：开启" : "待机/跟随：待机";
+      });
+
+      webcamBtn.addEventListener("click", async () => {
+        const next = !webcamOn;
+        webcamBtn.disabled = true;
+        const ok = await loop.setWebcamTracking(next);
+        if (ok) {
+          webcamOn = next;
+          webcamBtn.textContent = webcamOn ? "摄像头面捕：开" : "摄像头面捕：关";
+          webcamBtn.classList.toggle("active", webcamOn);
+        } else {
+          webcamOn = false;
+          webcamBtn.textContent = "摄像头面捕：关";
+          webcamBtn.classList.remove("active");
+        }
+        webcamBtn.disabled = false;
+      });
+
+      micBtn.addEventListener("click", async () => {
+        const next = !micOn;
+        micBtn.disabled = true;
+        const ok = await loop.setMicLipSync(next);
+        if (ok) {
+          micOn = next;
+          micBtn.textContent = micOn ? "麦克风口型：开" : "麦克风口型：关";
+          micBtn.classList.toggle("active", micOn);
+        } else {
+          micOn = false;
+          micBtn.textContent = "麦克风口型：关";
+          micBtn.classList.remove("active");
+        }
+        micBtn.disabled = false;
       });
 
       resetBtn.addEventListener("click", () => {

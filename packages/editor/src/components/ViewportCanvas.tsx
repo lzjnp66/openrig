@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { EvaluatedFrame, EvaluatedMesh, RigRuntime } from "@openrig/core";
 import { getBuiltinModifierPlugins } from "@openrig/modifiers";
+import {
+  DriverBlender,
+  MicLipSyncDriver,
+  MouseGazeDriver,
+  WebcamFaceDriver,
+} from "@openrig/renderer-webgl/drivers";
 import { WebGL2RigRenderer } from "@openrig/renderer-webgl/renderer";
 import { Vec2 } from "@openrig/spec";
 import { useEditorStore } from "../store/editorStore.js";
@@ -85,7 +91,10 @@ export function ViewportCanvas() {
   const runtimeRef = useRef<RigRuntime | null>(null);
   const rendererRef = useRef<WebGL2RigRenderer | null>(null);
   const lastFrameRef = useRef<EvaluatedFrame | null>(null);
-  const gazeRef = useRef({ targetX: 0, targetY: 0, curX: 0, curY: 0 });
+  const blenderRef = useRef<DriverBlender | null>(null);
+  const mouseDriverRef = useRef<MouseGazeDriver | null>(null);
+  const webcamDriverRef = useRef<WebcamFaceDriver | null>(null);
+  const micDriverRef = useRef<MicLipSyncDriver | null>(null);
   const dragSeqRef = useRef(0);
   const dragRef = useRef<
     | { kind: "pan"; startX: number; startY: number; origPan: Vec2 }
@@ -111,7 +120,12 @@ export function ViewportCanvas() {
   const assetUrls = useEditorStore((s) => s.assetUrls);
   const selectedId = useEditorStore((s) => s.selectedNodeId);
   const mode = useEditorStore((s) => s.mode);
+  const webcamTracking = useEditorStore((s) => s.webcamTracking);
+  const micLipSync = useEditorStore((s) => s.micLipSync);
   const setSelectedNode = useEditorStore((s) => s.setSelectedNode);
+  const setWebcamTracking = useEditorStore((s) => s.setWebcamTracking);
+  const setMicLipSync = useEditorStore((s) => s.setMicLipSync);
+  const setStatusMessage = useEditorStore((s) => s.setStatusMessage);
   const commitOps = useEditorStore((s) => s.commitOps);
   const endTransaction = useEditorStore((s) => s.endTransaction);
   const updateWarpControlPoint = useEditorStore((s) => s.updateWarpControlPoint);
@@ -120,27 +134,123 @@ export function ViewportCanvas() {
   const viewRef = useRef({ zoom: 1, pan: [0, 0] as Vec2 });
   viewRef.current = { zoom, pan };
 
-  // Initialize renderer once
+  // Initialize renderer and parameter drivers once
   useEffect(() => {
     const canvas = glCanvasRef.current;
     if (!canvas) return;
     const renderer = new WebGL2RigRenderer(canvas);
     rendererRef.current = renderer;
+
+    const blender = new DriverBlender([], { smoothingHz: 14 });
+    const mouseDriver = new MouseGazeDriver({ priority: 10, attachWindowListener: false });
+    const webcamDriver = new WebcamFaceDriver({ priority: 30 });
+    const micDriver = new MicLipSyncDriver({ priority: 40 });
+    blender.addDriver(mouseDriver);
+    blenderRef.current = blender;
+    mouseDriverRef.current = mouseDriver;
+    webcamDriverRef.current = webcamDriver;
+    micDriverRef.current = micDriver;
+    if (useEditorStore.getState().mouseTracking) {
+      void mouseDriver.connect();
+    }
+
     return () => {
+      mouseDriver.dispose();
+      webcamDriver.dispose();
+      micDriver.dispose();
+      blenderRef.current = null;
+      mouseDriverRef.current = null;
+      webcamDriverRef.current = null;
+      micDriverRef.current = null;
       renderer.dispose();
       rendererRef.current = null;
     };
   }, []);
 
-  // Sync project into RigRuntime
+  // Sync project into RigRuntime and DriverBlender parameter ranges
   useEffect(() => {
     if (!project || !rendererRef.current) return;
+    blenderRef.current?.setParameters(project.parameters);
     if (!runtimeRef.current) {
       runtimeRef.current = new RigRuntime(project, getBuiltinModifierPlugins());
     } else {
       runtimeRef.current.setProject(project);
     }
   }, [project]);
+
+  // Manage lazy webcam face tracking lifecycle
+  useEffect(() => {
+    const blender = blenderRef.current;
+    const webcamDriver = webcamDriverRef.current;
+    if (!blender || !webcamDriver) return;
+    if (!webcamTracking) {
+      webcamDriver.dispose();
+      blender.removeDriver(webcamDriver.id);
+      return;
+    }
+    let cancelled = false;
+    setStatusMessage("正在启用摄像头面捕…");
+    void webcamDriver
+      .connect()
+      .then(() => {
+        if (cancelled) {
+          webcamDriver.dispose();
+          return;
+        }
+        blender.addDriver(webcamDriver);
+        setStatusMessage("摄像头面捕已开启");
+      })
+      .catch(() => {
+        webcamDriver.dispose();
+        blender.removeDriver(webcamDriver.id);
+        if (!cancelled) {
+          setWebcamTracking(false);
+          setStatusMessage("摄像头面捕不可用，已回退至视线跟随与待机");
+        }
+      });
+    return () => {
+      cancelled = true;
+      webcamDriver.dispose();
+      blender.removeDriver(webcamDriver.id);
+    };
+  }, [webcamTracking, setWebcamTracking, setStatusMessage]);
+
+  // Manage lazy microphone lip-sync lifecycle
+  useEffect(() => {
+    const blender = blenderRef.current;
+    const micDriver = micDriverRef.current;
+    if (!blender || !micDriver) return;
+    if (!micLipSync) {
+      micDriver.dispose();
+      blender.removeDriver(micDriver.id);
+      return;
+    }
+    let cancelled = false;
+    setStatusMessage("正在启用麦克风口型…");
+    void micDriver
+      .connect()
+      .then(() => {
+        if (cancelled) {
+          micDriver.dispose();
+          return;
+        }
+        blender.addDriver(micDriver);
+        setStatusMessage("麦克风口型已开启");
+      })
+      .catch(() => {
+        micDriver.dispose();
+        blender.removeDriver(micDriver.id);
+        if (!cancelled) {
+          setMicLipSync(false);
+          setStatusMessage("麦克风口型不可用");
+        }
+      });
+    return () => {
+      cancelled = true;
+      micDriver.dispose();
+      blender.removeDriver(micDriver.id);
+    };
+  }, [micLipSync, setMicLipSync, setStatusMessage]);
 
   // Synchronously clear previous GPU textures on assetUrls change, then upload guarded by cancelled
   useEffect(() => {
@@ -205,17 +315,19 @@ export function ViewportCanvas() {
         }
 
         const st = useEditorStore.getState();
-        const g = gazeRef.current;
-        if (!st.mouseTracking) {
-          g.targetX = 0;
-          g.targetY = 0;
+        const blender = blenderRef.current;
+        const mouseDriver = mouseDriverRef.current;
+        if (mouseDriver) {
+          const active = mouseDriver.getStatus() === "active";
+          if (st.mouseTracking && !active) {
+            void mouseDriver.connect();
+          } else if (!st.mouseTracking && active) {
+            mouseDriver.dispose();
+          }
         }
-        g.curX += (g.targetX - g.curX) * Math.min(1, dt * 8);
-        g.curY += (g.targetY - g.curY) * Math.min(1, dt * 8);
-
-        const overrides: Record<string, number> = { ...st.paramOverrides };
-        if (st.mouseTracking && !("ParamAngleX" in overrides)) overrides.ParamAngleX = g.curX;
-        if (st.mouseTracking && !("ParamAngleY" in overrides)) overrides.ParamAngleY = g.curY;
+        const overrides = blender
+          ? blender.step(dt, st.paramOverrides)
+          : { ...st.paramOverrides };
 
         const frame = runtime.step(dt, overrides, st.autoAnimate);
         lastFrameRef.current = frame;
@@ -477,10 +589,12 @@ export function ViewportCanvas() {
 
   const handlePointerMove = (e: React.PointerEvent) => {
     const container = containerRef.current;
-    if (container) {
+    const mouseDriver = mouseDriverRef.current;
+    if (container && mouseDriver) {
       const rect = container.getBoundingClientRect();
-      gazeRef.current.targetX = Math.max(-30, Math.min(30, (((e.clientX - rect.left) / rect.width) * 2 - 1) * 30));
-      gazeRef.current.targetY = Math.max(-30, Math.min(30, (((e.clientY - rect.top) / rect.height) * 2 - 1) * 30));
+      const nx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+      const ny = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
+      mouseDriver.setNormalizedTarget(nx, ny);
     }
 
     const drag = dragRef.current;
