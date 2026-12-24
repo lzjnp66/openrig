@@ -386,6 +386,7 @@ namespace OpenRigDesktop
                     e.PermissionKind == CoreWebView2PermissionKind.Microphone)
                 {
                     e.State = CoreWebView2PermissionState.Allow;
+                    e.Handled = true;
                 }
             }
         }

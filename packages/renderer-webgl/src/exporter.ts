@@ -127,6 +127,9 @@ export function exportStandalonePlayer(
     breath_peak: "呼吸峰值",
     wind_sway: "微风吹拂",
     happy: "开心",
+    wave: "挥手",
+    shy: "害羞脸红",
+    blush: "脸红",
   };
   const presetNames = Object.keys(project.presets ?? {});
   const presetPillsHtml = presetNames

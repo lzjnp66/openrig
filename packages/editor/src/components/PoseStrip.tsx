@@ -13,6 +13,9 @@ const PRESET_LABELS: Record<string, string> = {
   smile: "微笑",
   happy: "开心",
   talk: "张嘴说话",
+  wave: "挥手",
+  shy: "害羞脸红",
+  blush: "脸红",
 };
 
 export function PoseStrip() {

@@ -416,6 +416,23 @@ namespace OpenRigDesktop
                 return;
             }
 
+            if ((method == "GET" || method == "HEAD") && pathname.StartsWith("/mediapipe/", StringComparison.Ordinal))
+            {
+                string mpRel = pathname.Substring("/mediapipe/".Length).TrimStart('/');
+                string parentDir = Path.GetDirectoryName(_editorDir);
+                if (!string.IsNullOrEmpty(parentDir) && !string.IsNullOrEmpty(mpRel))
+                {
+                    string mpDir = Path.Combine(parentDir, "mediapipe");
+                    string fullRoot = Path.GetFullPath(mpDir);
+                    string candidate = Path.GetFullPath(Path.Combine(fullRoot, mpRel.Replace('/', Path.DirectorySeparatorChar)));
+                    if (IsWithinDir(fullRoot, candidate) && File.Exists(candidate))
+                    {
+                        ServeStaticFile(stream, mpDir, mpRel, false);
+                        return;
+                    }
+                }
+            }
+
             if (method == "GET" || method == "HEAD")
             {
                 string rel = pathname.TrimStart('/');
@@ -711,6 +728,9 @@ namespace OpenRigDesktop
             presetLabels["breath_peak"] = "呼吸峰值";
             presetLabels["wind_sway"] = "微风吹拂";
             presetLabels["happy"] = "开心";
+            presetLabels["wave"] = "挥手";
+            presetLabels["shy"] = "害羞脸红";
+            presetLabels["blush"] = "脸红";
 
             StringBuilder pills = new StringBuilder();
             for (int i = 0; i < presetNames.Count; i++)
@@ -1215,6 +1235,7 @@ namespace OpenRigDesktop
             map[".svg"] = "image/svg+xml";
             map[".gif"] = "image/gif";
             map[".wasm"] = "application/wasm";
+            map[".task"] = "application/octet-stream";
             map[".ico"] = "image/x-icon";
             return map;
         }

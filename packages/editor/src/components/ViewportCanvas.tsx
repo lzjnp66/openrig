@@ -6,10 +6,27 @@ import {
   MicLipSyncDriver,
   MouseGazeDriver,
   WebcamFaceDriver,
+  WebcamTrackingMode,
 } from "@openrig/renderer-webgl/drivers";
 import { WebGL2RigRenderer } from "@openrig/renderer-webgl/renderer";
 import { Vec2 } from "@openrig/spec";
 import { useEditorStore } from "../store/editorStore.js";
+
+function formatMediaError(err: unknown, device: "camera" | "mic"): string {
+  const label = device === "camera" ? "摄像头" : "麦克风";
+  const name = (err as { name?: string } | null)?.name ?? "";
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  if (name === "NotAllowedError" || name === "PermissionDeniedError" || /permission|denied/i.test(msg)) {
+    return `${label}权限被拒绝：请在 Windows 设置 → 隐私和安全性 → ${label} 中允许访问`;
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError" || /not found|unavailable/i.test(msg)) {
+    return `未检测到可用${label}，请检查设备连接或驱动`;
+  }
+  if (name === "NotReadableError" || name === "TrackStartError" || /in use|readable/i.test(msg)) {
+    return `${label}正被其他程序占用，请关闭占用程序后重试`;
+  }
+  return msg ? `${label}启动失败：${msg}` : `${label}不可用`;
+}
 
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -91,6 +108,8 @@ export function ViewportCanvas() {
   const runtimeRef = useRef<RigRuntime | null>(null);
   const rendererRef = useRef<WebGL2RigRenderer | null>(null);
   const lastFrameRef = useRef<EvaluatedFrame | null>(null);
+  const lastOverridesRef = useRef<Record<string, number>>({});
+  const webcamPreviewRef = useRef<HTMLVideoElement>(null);
   const blenderRef = useRef<DriverBlender | null>(null);
   const mouseDriverRef = useRef<MouseGazeDriver | null>(null);
   const webcamDriverRef = useRef<WebcamFaceDriver | null>(null);
@@ -99,6 +118,16 @@ export function ViewportCanvas() {
   const dragRef = useRef<
     | { kind: "pan"; startX: number; startY: number; origPan: Vec2 }
     | { kind: "pivot"; nodeId: string; txKey: string }
+    | {
+        kind: "mesh_pos";
+        nodeId: string;
+        startLocalPt: Vec2;
+        startClientX: number;
+        startClientY: number;
+        origPosition: Vec2;
+        moved: boolean;
+        txKey: string;
+      }
     | { kind: "warp"; warpId: string; index: number; txKey: string }
     | {
         kind: "vertex";
@@ -130,6 +159,10 @@ export function ViewportCanvas() {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<Vec2>([0, 0]);
   const [spaceDown, setSpaceDown] = useState(false);
+  const [activeDragKind, setActiveDragKind] = useState<string | null>(null);
+  const [webcamStream, setWebcamStream] = useState<MediaStream | null>(null);
+  const [webcamMode, setWebcamMode] = useState<WebcamTrackingMode | null>(null);
+  const [webcamPreviewCollapsed, setWebcamPreviewCollapsed] = useState(false);
 
   const project = useEditorStore((s) => s.project);
   const assetUrls = useEditorStore((s) => s.assetUrls);
@@ -207,6 +240,8 @@ export function ViewportCanvas() {
     if (!webcamTracking) {
       webcamDriver.dispose();
       blender.removeDriver(webcamDriver.id);
+      setWebcamStream(null);
+      setWebcamMode(null);
       return;
     }
     let cancelled = false;
@@ -219,22 +254,46 @@ export function ViewportCanvas() {
           return;
         }
         blender.addDriver(webcamDriver);
-        setStatusMessage("摄像头面捕已开启");
+        const mode = webcamDriver.getTrackingMode();
+        setWebcamStream(webcamDriver.getStream());
+        setWebcamMode(mode);
+        setStatusMessage(
+          mode === "mediapipe"
+            ? "摄像头面捕已开启（高精度模式）"
+            : "摄像头面捕已开启（基础头部追踪：模型未加载，可检查网络或本地模型）",
+        );
       })
-      .catch(() => {
+      .catch((err) => {
+        console.warn("[OpenRig] Webcam connect failed:", err);
         webcamDriver.dispose();
         blender.removeDriver(webcamDriver.id);
         if (!cancelled) {
+          setWebcamStream(null);
+          setWebcamMode(null);
           setWebcamTracking(false);
-          setStatusMessage("摄像头面捕不可用，已回退至视线跟随与待机");
+          setStatusMessage(formatMediaError(err, "camera"));
         }
       });
     return () => {
       cancelled = true;
       webcamDriver.dispose();
       blender.removeDriver(webcamDriver.id);
+      setWebcamStream(null);
+      setWebcamMode(null);
     };
   }, [webcamTracking, setWebcamTracking, setStatusMessage]);
+
+  // Attach active webcam stream to the collapsible mirrored preview element
+  useEffect(() => {
+    const el = webcamPreviewRef.current;
+    if (!el) return;
+    if (webcamTracking && webcamStream && !webcamPreviewCollapsed) {
+      el.srcObject = webcamStream;
+      void el.play().catch(() => {});
+    } else {
+      el.srcObject = null;
+    }
+  }, [webcamTracking, webcamStream, webcamPreviewCollapsed]);
 
   // Manage lazy microphone lip-sync lifecycle
   useEffect(() => {
@@ -258,12 +317,13 @@ export function ViewportCanvas() {
         blender.addDriver(micDriver);
         setStatusMessage("麦克风口型已开启");
       })
-      .catch(() => {
+      .catch((err) => {
+        console.warn("[OpenRig] Mic connect failed:", err);
         micDriver.dispose();
         blender.removeDriver(micDriver.id);
         if (!cancelled) {
           setMicLipSync(false);
-          setStatusMessage("麦克风口型不可用");
+          setStatusMessage(formatMediaError(err, "mic"));
         }
       });
     return () => {
@@ -299,19 +359,47 @@ export function ViewportCanvas() {
     };
   }, [assetUrls]);
 
-  // Keyboard shortcuts (Space for pan, Escape to clear vertex selection / exit vertex edit mode)
+  // Keyboard shortcuts (Space for pan, Escape to clear vertex selection / exit vertex edit mode, Arrows to nudge selected mesh)
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
-      if (e.code === "Space" && tag !== "INPUT" && tag !== "TEXTAREA") {
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.code === "Space") {
         setSpaceDown(true);
-      } else if (e.key === "Escape" && tag !== "INPUT" && tag !== "TEXTAREA") {
+      } else if (e.key === "Escape") {
         const st = useEditorStore.getState();
         if (st.selectedVertexIndices.length > 0) {
           st.clearSelectedVertices();
         } else if (st.vertexEditMode) {
           st.setVertexEditMode(false);
         }
+      } else if (
+        e.key === "ArrowLeft" ||
+        e.key === "ArrowRight" ||
+        e.key === "ArrowUp" ||
+        e.key === "ArrowDown"
+      ) {
+        const st = useEditorStore.getState();
+        if (st.vertexEditMode || !st.selectedNodeId || !st.project) return;
+        const node = st.project.nodes.find((n) => n.id === st.selectedNodeId);
+        if (!node || node.type !== "mesh") return;
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        st.commitOps(
+          [
+            {
+              op: "set_transform",
+              nodeId: node.id,
+              position: [
+                Math.round((node.position[0] + dx) * 100) / 100,
+                Math.round((node.position[1] + dy) * 100) / 100,
+              ],
+            },
+          ],
+          "已微调部件位置",
+        );
       }
     };
     const onUp = (e: KeyboardEvent) => {
@@ -365,6 +453,7 @@ export function ViewportCanvas() {
         const overrides = blender
           ? blender.step(dt, st.paramOverrides)
           : { ...st.paramOverrides };
+        lastOverridesRef.current = overrides;
 
         const frame = runtime.step(dt, overrides, st.autoAnimate);
         lastFrameRef.current = frame;
@@ -411,10 +500,23 @@ export function ViewportCanvas() {
             }
           }
 
-          // Selected mesh amber pivot crosshair
+          // Selected mesh dashed bounding box + amber pivot crosshair
           if (st.selectedNodeId) {
             const selMesh = frame.meshes.find((m) => m.nodeId === st.selectedNodeId);
             if (selMesh) {
+              if (!st.vertexEditMode) {
+                const p0 = sx([selMesh.bounds.x, selMesh.bounds.y]);
+                const p1 = sx([
+                  selMesh.bounds.x + selMesh.bounds.width,
+                  selMesh.bounds.y + selMesh.bounds.height,
+                ]);
+                ctx.save();
+                ctx.strokeStyle = "rgba(56, 189, 248, 0.45)";
+                ctx.lineWidth = 1.25;
+                ctx.setLineDash([4 * dpr, 3 * dpr]);
+                ctx.strokeRect(p0[0], p0[1], p1[0] - p0[0], p1[1] - p0[1]);
+                ctx.restore();
+              }
               const p = sx(selMesh.pivotCanvas);
               ctx.strokeStyle = "#f59e0b";
               ctx.lineWidth = 2;
@@ -592,9 +694,16 @@ export function ViewportCanvas() {
     ];
   };
 
+  const canvasToParentLocal = (pt: Vec2, nodeId: string): Vec2 => {
+    const rt = runtimeRef.current;
+    if (!rt) return pt;
+    return rt.canvasToWarpLocal(pt, nodeId, lastOverridesRef.current);
+  };
+
   const handlePointerDown = (e: React.PointerEvent) => {
     if (spaceDown || e.button === 1) {
       dragRef.current = { kind: "pan", startX: e.clientX, startY: e.clientY, origPan: [...pan] };
+      setActiveDragKind("pan");
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       return;
     }
@@ -740,12 +849,41 @@ export function ViewportCanvas() {
       }
     }
 
-    // 4. Click-to-select topmost mesh under cursor (reverse drawOrder)
-    const sortedMeshes = [...frame.meshes].sort((a, b) => b.drawOrder - a.drawOrder);
-    for (const m of sortedMeshes) {
-      if (hitTestMesh(m, pt)) {
-        setSelectedNode(m.nodeId);
-        return;
+    // 4. Hit-test & drag rig mesh (prefer currently selected mesh to avoid stealing focus)
+    let targetMeshId: string | null = null;
+    if (selectedId) {
+      const selMesh = frame.meshes.find((m) => m.nodeId === selectedId);
+      if (selMesh && hitTestMesh(selMesh, pt)) {
+        targetMeshId = selMesh.nodeId;
+      }
+    }
+    if (!targetMeshId) {
+      const sortedMeshes = [...frame.meshes].sort((a, b) => b.drawOrder - a.drawOrder);
+      for (const m of sortedMeshes) {
+        if (hitTestMesh(m, pt)) {
+          targetMeshId = m.nodeId;
+          setSelectedNode(m.nodeId);
+          break;
+        }
+      }
+    }
+    if (targetMeshId) {
+      const targetNode = project.nodes.find(
+        (n) => n.id === targetMeshId && n.type === "mesh",
+      );
+      if (targetNode && targetNode.type === "mesh") {
+        dragRef.current = {
+          kind: "mesh_pos",
+          nodeId: targetNode.id,
+          startLocalPt: canvasToParentLocal(pt, targetNode.id),
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          origPosition: [...targetNode.position],
+          moved: false,
+          txKey: nextTx("mesh_pos"),
+        };
+        setActiveDragKind("mesh_pos");
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       }
     }
   };
@@ -781,6 +919,29 @@ export function ViewportCanvas() {
       commitOps(
         [{ op: "set_pivot", nodeId: node.id, pivot: [Number(nx.toFixed(3)), Number(ny.toFixed(3))] }],
         "已更新锚点",
+        drag.txKey,
+      );
+    } else if (drag.kind === "mesh_pos") {
+      if (
+        !drag.moved &&
+        Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) < 3
+      ) {
+        return;
+      }
+      drag.moved = true;
+      const curLocal = canvasToParentLocal(pt, drag.nodeId);
+      commitOps(
+        [
+          {
+            op: "set_transform",
+            nodeId: drag.nodeId,
+            position: [
+              Math.round((drag.origPosition[0] + (curLocal[0] - drag.startLocalPt[0])) * 100) / 100,
+              Math.round((drag.origPosition[1] + (curLocal[1] - drag.startLocalPt[1])) * 100) / 100,
+            ],
+          },
+        ],
+        "已移动部件位置",
         drag.txKey,
       );
     } else if (drag.kind === "warp") {
@@ -849,6 +1010,7 @@ export function ViewportCanvas() {
       }
     }
     dragRef.current = null;
+    setActiveDragKind(null);
     endTransaction();
   };
 
@@ -859,7 +1021,14 @@ export function ViewportCanvas() {
     <div
       ref={containerRef}
       className="stage-checker relative min-w-0 flex-1 overflow-hidden select-none"
-      style={{ cursor: spaceDown ? "grab" : "default" }}
+      style={{
+        cursor:
+          spaceDown || activeDragKind === "pan"
+            ? "grab"
+            : activeDragKind === "mesh_pos"
+              ? "move"
+              : "default",
+      }}
       onWheel={(e) => {
         e.preventDefault();
         const factor = e.deltaY < 0 ? 1.1 : 0.91;
@@ -889,6 +1058,35 @@ export function ViewportCanvas() {
         </div>
       )}
 
+      {webcamTracking && webcamStream && (
+        <div
+          className="absolute right-3 top-3 overflow-hidden rounded-md border border-[#2e333d] bg-[#141619]/90 shadow-lg"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-[#2e333d] px-2 py-1 text-[10px]">
+            <span className="text-[#c8cfd9]">
+              {webcamMode === "mediapipe" ? "高精度面捕" : "基础追踪"}
+            </span>
+            <button
+              type="button"
+              className="rounded border border-[#2e333d] bg-[#252931] px-1.5 py-0.5 text-[10px] text-[#8f98a8] hover:border-[#38bdf8] hover:text-[#eceff4] cursor-pointer"
+              onClick={() => setWebcamPreviewCollapsed((v) => !v)}
+            >
+              {webcamPreviewCollapsed ? "展开预览" : "收起预览"}
+            </button>
+          </div>
+          {!webcamPreviewCollapsed && (
+            <video
+              ref={webcamPreviewRef}
+              muted
+              playsInline
+              className="block h-[120px] w-[160px] object-cover"
+              style={{ transform: "scaleX(-1)" }}
+            />
+          )}
+        </div>
+      )}
+
       <div className="pointer-events-none absolute left-3 bottom-3 flex items-center gap-2 rounded bg-[#141619]/85 px-2.5 py-1 text-[11px] text-[#8f98a8] tabular-nums">
         <span>缩放 {Math.round(zoom * 100)}%</span>
         {mode === "advanced" && vertexEditMode && selectedIsMesh ? (
@@ -897,7 +1095,7 @@ export function ViewportCanvas() {
           </span>
         ) : (
           <>
-            <span>滚轮缩放 · 空格拖拽平移 · 点击画布选层</span>
+            <span>滚轮缩放 · 空格拖拽平移 · 拖拽部件移动（方向键微调）</span>
             {selectedId && <span className="text-[#f59e0b]">拖拽橙色准星改锚点</span>}
           </>
         )}
