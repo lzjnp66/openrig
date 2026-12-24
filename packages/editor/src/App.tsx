@@ -38,7 +38,7 @@ export default function App() {
         if (disposed) return;
         const project = migrateProject(raw);
         const assetUrls = buildStudioAssetUrls(project);
-        setProject(project, assetUrls, `已连接 Studio：${project.meta.name}`);
+        setProject(project, assetUrls, `已连接本地工程：${project.meta.name}`);
         setLiveSyncConnected(true);
 
         const proto = location.protocol === "https:" ? "wss" : "ws";
@@ -62,7 +62,7 @@ export default function App() {
       .catch(() => {
         if (!disposed) {
           setLiveSyncConnected(false);
-          setStatusMessage("独立浏览器模式：可点击「示例立绘」「导入 PSD / PNG」或使用 openrig studio 启动实时工程");
+          setStatusMessage("独立预览模式：可点击「示例立绘」「导入 PSD / PNG」或打开本地工程文件");
         }
       });
 

@@ -50,10 +50,30 @@ function isNonDefaultColor(c: Color4 | undefined, def: Color4): boolean {
   return c.some((v, i) => Math.abs(v - def[i]) > 1e-3);
 }
 
+const CURVE_LABELS: Record<KeyformCurvePreset, string> = {
+  linear: "线性",
+  ease_in: "缓入",
+  ease_out: "缓出",
+  ease_in_out: "缓入缓出",
+  step: "阶跃",
+};
+
+const KEYFORM_PROP_LABELS: Record<KeyformProperty, string> = {
+  position: "位置",
+  rotation: "旋转",
+  scale: "缩放",
+  opacity: "不透明度",
+  drawOrder: "图层顺序",
+  warp_deltas: "弯曲变形",
+  vertex_deltas: "顶点偏移",
+  multiplyColor: "正片叠底色",
+  screenColor: "滤色提亮",
+};
+
 function curveBadgeLabel(curve?: KeyformCurve): string | null {
   if (!curve || curve === "linear") return null;
-  if (typeof curve === "string") return curve;
-  return "bezier";
+  if (typeof curve === "string") return CURVE_LABELS[curve];
+  return "贝塞尔";
 }
 
 function KeyformCurveEditor({
@@ -128,12 +148,12 @@ function KeyformCurveEditor({
             }
           }}
         >
-          <option value="linear">linear</option>
-          <option value="ease_in">ease_in</option>
-          <option value="ease_out">ease_out</option>
-          <option value="ease_in_out">ease_in_out</option>
-          <option value="step">step</option>
-          <option value="custom">custom (bezier)</option>
+          <option value="linear">线性</option>
+          <option value="ease_in">缓入</option>
+          <option value="ease_out">缓出</option>
+          <option value="ease_in_out">缓入缓出</option>
+          <option value="step">阶跃</option>
+          <option value="custom">自定义贝塞尔</option>
         </select>
       </div>
 
@@ -237,7 +257,7 @@ function KeyformCurveEditor({
 
       {activeBezier && (
         <div className="grid grid-cols-4 gap-1 text-[10px]">
-          {(["x1", "y1", "x2", "y2"] as const).map((label, idx) => (
+          {(["起点X", "起点Y", "终点X", "终点Y"] as const).map((label, idx) => (
             <label key={label} className="space-y-0.5">
               <span className="text-[9px] text-[#8f98a8]">{label}</span>
               <input
@@ -338,7 +358,7 @@ function formatKeyformValue(val: KeyformValue): string {
   }
   if (val.length === 4 && typeof val[0] === "number") {
     const c = val as [number, number, number, number];
-    return `rgba(${c[0].toFixed(2)}, ${c[1].toFixed(2)}, ${c[2].toFixed(2)}, ${c[3].toFixed(2)})`;
+    return `色值(${c[0].toFixed(2)}, ${c[1].toFixed(2)}, ${c[2].toFixed(2)}, ${c[3].toFixed(2)})`;
   }
   return `${(val as Vec2[]).length} 控制点偏移`;
 }
@@ -417,6 +437,7 @@ export function InspectorPanel() {
     );
   }
 
+  const paramNameMap = new Map(project.parameters.map((p) => [p.id, p.name]));
   const selected = project.nodes.find((n) => n.id === selectedId);
   const meshes = project.nodes.filter((n): n is MeshNode => n.type === "mesh");
   const meshCandidates = meshes.map((m) => ({ id: m.id, name: m.name }));
@@ -477,7 +498,7 @@ export function InspectorPanel() {
               <div className="grid grid-cols-2 gap-1.5">
                 <input
                   type="text"
-                  placeholder="参数 ID"
+                  placeholder="参数标识"
                   value={paramId}
                   onChange={(e) => setParamId(e.target.value)}
                   className="well-control rounded px-1.5 py-1"
@@ -725,8 +746,8 @@ export function InspectorPanel() {
                         updateMod({ ...mod, mode: e.target.value as "squash" | "clip" })
                       }
                     >
-                      <option value="squash">压扁闭眼 (Squash)</option>
-                      <option value="clip">遮罩闭眼 (Clip)</option>
+                      <option value="squash">压扁闭眼</option>
+                      <option value="clip">遮罩闭眼</option>
                     </select>
                   </label>
                   <label className="block space-y-0.5">
@@ -792,10 +813,10 @@ export function InspectorPanel() {
                         })
                       }
                     >
-                      <option value="top">顶部固定 (Top)</option>
-                      <option value="bottom">底部固定 (Bottom)</option>
-                      <option value="left">左侧固定 (Left)</option>
-                      <option value="right">右侧固定 (Right)</option>
+                      <option value="top">顶部固定</option>
+                      <option value="bottom">底部固定</option>
+                      <option value="left">左侧固定</option>
+                      <option value="right">右侧固定</option>
                     </select>
                   </label>
                   <label className="block space-y-0.5">
@@ -1125,7 +1146,7 @@ export function InspectorPanel() {
 
           <div className="grid grid-cols-2 gap-1.5 text-[11px]">
             <label className="space-y-0.5">
-              <span className="text-[10px] text-[#8f98a8]">锚点 Pivot X</span>
+              <span className="text-[10px] text-[#8f98a8]">锚点 X</span>
               <input
                 type="number"
                 step={0.02}
@@ -1143,7 +1164,7 @@ export function InspectorPanel() {
               />
             </label>
             <label className="space-y-0.5">
-              <span className="text-[10px] text-[#8f98a8]">锚点 Pivot Y</span>
+              <span className="text-[10px] text-[#8f98a8]">锚点 Y</span>
               <input
                 type="number"
                 step={0.02}
@@ -1164,7 +1185,7 @@ export function InspectorPanel() {
 
           <label className="block space-y-0.5 text-[11px]">
             <div className="flex justify-between text-[#8f98a8]">
-              <span>伪 3D 景深 zDepth</span>
+              <span>伪 3D 景深</span>
               <span className="tabular-nums">{selected.zDepth.toFixed(2)}</span>
             </div>
             <input
@@ -1216,11 +1237,11 @@ export function InspectorPanel() {
             const hasScr = isNonDefaultColor(selected.screenColor, DEFAULT_SCREEN_COLOR);
             return (
               <div className="space-y-1.5 rounded border border-[#2e333d] bg-[#171a1f] p-2 text-[11px]">
-                <div className="font-medium text-[#c8cfd9]">图层染色 (Tint)</div>
+                <div className="font-medium text-[#c8cfd9]">图层染色</div>
 
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[10px]">
-                    <span className="text-[#8f98a8]">正片叠底 (multiplyColor)</span>
+                    <span className="text-[#8f98a8]">正片叠底染色</span>
                     <button
                       type="button"
                       disabled={!hasMul && !selected.multiplyColor}
@@ -1249,7 +1270,7 @@ export function InspectorPanel() {
                       {color4ToHex(mul)}
                     </span>
                     <label className="ml-auto flex items-center gap-1 text-[10px] text-[#8f98a8]">
-                      <span>A</span>
+                      <span>强度</span>
                       <input
                         type="range"
                         className="w-16"
@@ -1274,7 +1295,7 @@ export function InspectorPanel() {
 
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[10px]">
-                    <span className="text-[#8f98a8]">滤色提亮 (screenColor)</span>
+                    <span className="text-[#8f98a8]">滤色提亮</span>
                     <button
                       type="button"
                       disabled={!hasScr && !selected.screenColor}
@@ -1321,7 +1342,7 @@ export function InspectorPanel() {
             {selected.meshSpec.kind === "grid" && (
               <div className="grid grid-cols-2 gap-1.5">
                 <label className="space-y-0.5">
-                  <span className="text-[10px] text-[#8f98a8]">列 (Cols)</span>
+                  <span className="text-[10px] text-[#8f98a8]">列数</span>
                   <input
                     type="number"
                     min={1}
@@ -1345,7 +1366,7 @@ export function InspectorPanel() {
                   />
                 </label>
                 <label className="space-y-0.5">
-                  <span className="text-[10px] text-[#8f98a8]">行 (Rows)</span>
+                  <span className="text-[10px] text-[#8f98a8]">行数</span>
                   <input
                     type="number"
                     min={1}
@@ -1415,7 +1436,7 @@ export function InspectorPanel() {
             {mode === "advanced" && (
               <div className="space-y-1.5 border-t border-[#2e333d] pt-1.5">
                 <div className="flex items-center justify-between text-[10px]">
-                  <span className="text-[#c8cfd9]">网格顶点精修 (vertex_deltas)</span>
+                  <span className="text-[#c8cfd9]">网格顶点精修</span>
                   <span className="tabular-nums text-[#8f98a8]">
                     已选 {selectedVertexIndices.length} / {getMeshVertexCount(selected.meshSpec)}
                   </span>
@@ -1472,7 +1493,7 @@ export function InspectorPanel() {
                   recordKeyform(selected.id, "warp_deltas", coords, deltas);
                 }}
               >
-                记录当前姿态关键形 (warp_deltas)
+                记录当前姿态弯曲变形
               </button>
             ) : (
               ([
@@ -1517,7 +1538,7 @@ export function InspectorPanel() {
                     recordKeyform(selected.id, prop, coords, defVal);
                   }}
                 >
-                  + 记录 {prop}
+                  + 记录{KEYFORM_PROP_LABELS[prop]}
                 </button>
               ))
             )}
@@ -1542,9 +1563,9 @@ export function InspectorPanel() {
                       >
                         <div className="flex items-center gap-1 truncate font-medium text-[#eceff4]">
                           <span className="truncate">
-                            {kf.property} ·{" "}
+                            {KEYFORM_PROP_LABELS[kf.property]} ·{" "}
                             {Object.entries(kf.coords)
-                              .map(([k, v]) => `${k}=${v}`)
+                              .map(([k, v]) => `${paramNameMap.get(k) ?? k}=${v}`)
                               .join(", ")}
                           </span>
                           {badge && (
@@ -1597,7 +1618,7 @@ export function InspectorPanel() {
                                 />
                                 {kf.property === "multiplyColor" && (
                                   <label className="flex flex-1 items-center gap-1 text-[10px] text-[#8f98a8]">
-                                    <span>A</span>
+                                    <span>强度</span>
                                     <input
                                       type="range"
                                       className="flex-1"
@@ -1627,7 +1648,7 @@ export function InspectorPanel() {
                           kf.property === "opacity") &&
                           typeof kf.value === "number" && (
                             <label className="flex items-center justify-between gap-2 text-[10px]">
-                              <span className="text-[#8f98a8]">{kf.property}</span>
+                              <span className="text-[#8f98a8]">{KEYFORM_PROP_LABELS[kf.property]}</span>
                               {kf.property === "opacity" ? (
                                 <input
                                   type="range"
@@ -1688,15 +1709,11 @@ export function InspectorPanel() {
                   value={synthProp}
                   onChange={(e) => setSynthProp(e.target.value as KeyformProperty)}
                 >
-                  <option value="position">position</option>
-                  <option value="rotation">rotation</option>
-                  <option value="scale">scale</option>
-                  <option value="opacity">opacity</option>
-                  <option value="drawOrder">drawOrder</option>
-                  <option value="warp_deltas">warp_deltas</option>
-                  <option value="vertex_deltas">vertex_deltas</option>
-                  <option value="multiplyColor">multiplyColor</option>
-                  <option value="screenColor">screenColor</option>
+                  {(Object.keys(KEYFORM_PROP_LABELS) as KeyformProperty[]).map((prop) => (
+                    <option key={prop} value={prop}>
+                      {KEYFORM_PROP_LABELS[prop]}
+                    </option>
+                  ))}
                 </select>
                 <select
                   className="well-control rounded px-1 py-0.5"
@@ -1705,7 +1722,7 @@ export function InspectorPanel() {
                 >
                   {project.parameters.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.id}
+                      {p.name}
                     </option>
                   ))}
                 </select>
@@ -1716,7 +1733,7 @@ export function InspectorPanel() {
                 >
                   {project.parameters.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.id}
+                      {p.name}
                     </option>
                   ))}
                 </select>
@@ -1732,7 +1749,7 @@ export function InspectorPanel() {
                     .filter((p) => p.id !== synthParamX && p.id !== synthParamY)
                     .map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.id}
+                        {p.name}
                       </option>
                     ))}
                 </select>
@@ -1753,8 +1770,8 @@ export function InspectorPanel() {
                 }}
               >
                 {synthParamZ
-                  ? `3D 合成角点 (${synthParamX}×${synthParamY}×${synthParamZ})`
-                  : `2D 合成四角 (${synthParamX}×${synthParamY})`}
+                  ? `3D 合成角点 (${paramNameMap.get(synthParamX) ?? synthParamX}×${paramNameMap.get(synthParamY) ?? synthParamY}×${paramNameMap.get(synthParamZ) ?? synthParamZ})`
+                  : `2D 合成四角 (${paramNameMap.get(synthParamX) ?? synthParamX}×${paramNameMap.get(synthParamY) ?? synthParamY})`}
               </button>
             </div>
           )}

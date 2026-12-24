@@ -394,7 +394,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         state.selectedNodeId && project.nodes.some((n) => n.id === state.selectedNodeId)
           ? state.selectedNodeId
           : (project.nodes[0]?.id ?? null),
-      statusMessage: "已通过 Agent / CLI 实时热更新",
+      statusMessage: "工程文件已在外部更新并热同步",
     }));
   },
 

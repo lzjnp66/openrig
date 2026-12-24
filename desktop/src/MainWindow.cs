@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -38,7 +40,7 @@ namespace OpenRigDesktop
             _demoSourceDir = demoSourceDir;
             _smokeCallback = smokeCallback;
 
-            Title = "OpenRig Studio v0.2.0";
+            Title = "OpenRig 动绘工坊 v0.2.0";
             MinWidth = 980;
             MinHeight = 640;
 
@@ -97,7 +99,7 @@ namespace OpenRigDesktop
 
             TextBlock brand = new TextBlock
             {
-                Text = "OpenRig Studio",
+                Text = "OpenRig 动绘工坊",
                 FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = new SolidColorBrush(MediaColor.FromRgb(236, 239, 244)),
@@ -138,7 +140,7 @@ namespace OpenRigDesktop
             rightPanel.Children.Add(btnOpen);
 
             Button btnDemo = MakeBarButton("✨ 示例工程");
-            btnDemo.ToolTip = "切回内置 13 层示例立绘工程";
+            btnDemo.ToolTip = "切回内置示例立绘工程";
             btnDemo.Click += delegate { OpenDefaultDemoProject(); };
             rightPanel.Children.Add(btnDemo);
 
@@ -205,16 +207,50 @@ namespace OpenRigDesktop
             }
             string name = SysPath.GetFileName(dir.TrimEnd(SysPath.DirectorySeparatorChar, SysPath.AltDirectorySeparatorChar));
             if (string.IsNullOrEmpty(name)) name = dir;
-            bool hasRig = File.Exists(SysPath.Combine(dir, "rig.json"));
-            _projectLabel.Text = hasRig ? name : (name + "（等待导入）");
+            if (string.Equals(name, "DefaultDemo", StringComparison.OrdinalIgnoreCase)) name = "内置示例";
+            string rigPath = SysPath.Combine(dir, "rig.json");
+            bool hasRig = File.Exists(rigPath);
+            if (hasRig)
+            {
+                string metaName = ReadProjectMetaName(rigPath);
+                string displayName = !string.IsNullOrEmpty(metaName) ? metaName : name;
+                _projectLabel.Text = "当前工程：" + displayName;
+            }
+            else
+            {
+                _projectLabel.Text = name + "（等待导入）";
+            }
             _projectPill.ToolTip = dir;
+        }
+
+        private static string ReadProjectMetaName(string rigPath)
+        {
+            try
+            {
+                string json = File.ReadAllText(rigPath, Encoding.UTF8);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                ser.MaxJsonLength = int.MaxValue;
+                Dictionary<string, object> root = ser.DeserializeObject(json) as Dictionary<string, object>;
+                if (root != null && root.ContainsKey("meta"))
+                {
+                    Dictionary<string, object> meta = root["meta"] as Dictionary<string, object>;
+                    if (meta != null && meta.ContainsKey("name") && meta["name"] is string)
+                    {
+                        return (string)meta["name"];
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return null;
         }
 
         private void OpenProjectFolderDialog()
         {
             using (WinForms.FolderBrowserDialog dlg = new WinForms.FolderBrowserDialog())
             {
-                dlg.Description = "选择 OpenRig 工程文件夹（包含 rig.json，或空文件夹用于保存导入素材）";
+                dlg.Description = "选择工程文件夹（包含 rig.json，或空文件夹用于保存导入素材）";
                 dlg.ShowNewFolderButton = true;
                 if (!string.IsNullOrEmpty(_server.ProjectDir) && Directory.Exists(_server.ProjectDir))
                 {
@@ -335,7 +371,7 @@ namespace OpenRigDesktop
                 {
                     MessageBox.Show(
                         "WebView2 初始化失败：" + ex.Message + "\n请确认系统已安装 Microsoft Edge WebView2 Runtime。",
-                        "OpenRig Studio",
+                        "OpenRig 动绘工坊",
                         MessageBoxButton.OK,
                         MessageBoxImage.Error);
                 }

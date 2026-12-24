@@ -45,10 +45,10 @@ const ROLE_OPTIONS: Array<{ value: SemanticRole; label: string }> = [
 ];
 
 const BLEND_OPTIONS: Array<{ value: BlendMode; label: string }> = [
-  { value: "normal", label: "正常 (Normal)" },
-  { value: "multiply", label: "正片叠底 (Multiply)" },
-  { value: "screen", label: "滤色 (Screen)" },
-  { value: "add", label: "线性减淡 (Add)" },
+  { value: "normal", label: "正常" },
+  { value: "multiply", label: "正片叠底" },
+  { value: "screen", label: "滤色" },
+  { value: "add", label: "线性减淡（提亮）" },
 ];
 
 export function LayerTreePanel() {
@@ -188,7 +188,7 @@ export function LayerTreePanel() {
                     className="shrink-0 rounded bg-[#38bdf8]/20 px-1 text-[9px] font-semibold text-[#38bdf8]"
                     title="含顶点关键形"
                   >
-                    V
+                    顶
                   </span>
                 )}
               </div>
@@ -380,7 +380,7 @@ export function LayerTreePanel() {
                         ])
                       }
                     />
-                    <span>反向遮罩 (Inverted)</span>
+                    <span>反向遮罩</span>
                   </label>
                 )}
               </div>
@@ -391,7 +391,7 @@ export function LayerTreePanel() {
             <>
               <div className="grid grid-cols-2 gap-2">
                 <label className="block space-y-1">
-                  <span className="text-[11px] text-[#8f98a8]">列数 (Cols)</span>
+                  <span className="text-[11px] text-[#8f98a8]">列数</span>
                   <input
                     type="number"
                     min={2}
@@ -414,7 +414,7 @@ export function LayerTreePanel() {
                   />
                 </label>
                 <label className="block space-y-1">
-                  <span className="text-[11px] text-[#8f98a8]">行数 (Rows)</span>
+                  <span className="text-[11px] text-[#8f98a8]">行数</span>
                   <input
                     type="number"
                     min={2}
@@ -453,8 +453,8 @@ export function LayerTreePanel() {
                     ])
                   }
                 >
-                  <option value="bilinear">双线性 (Bilinear)</option>
-                  <option value="bicubic">双三次 (Bicubic)</option>
+                  <option value="bilinear">双线性</option>
+                  <option value="bicubic">双三次（平滑）</option>
                 </select>
               </label>
               <button
@@ -486,7 +486,7 @@ export function LayerTreePanel() {
             <>
               <div className="grid grid-cols-2 gap-2">
                 <label className="block space-y-1">
-                  <span className="text-[11px] text-[#8f98a8]">Pivot X</span>
+                  <span className="text-[11px] text-[#8f98a8]">锚点 X</span>
                   <input
                     type="number"
                     className="well-control w-full rounded px-2 py-1 text-xs tabular-nums"
@@ -503,7 +503,7 @@ export function LayerTreePanel() {
                   />
                 </label>
                 <label className="block space-y-1">
-                  <span className="text-[11px] text-[#8f98a8]">Pivot Y</span>
+                  <span className="text-[11px] text-[#8f98a8]">锚点 Y</span>
                   <input
                     type="number"
                     className="well-control w-full rounded px-2 py-1 text-xs tabular-nums"

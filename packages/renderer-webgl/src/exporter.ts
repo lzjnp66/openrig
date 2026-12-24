@@ -115,11 +115,24 @@ export function exportStandalonePlayer(
     }
   }
 
+  const presetLabels: Record<string, string> = {
+    default: "默认",
+    blink: "闭眼",
+    smile: "微笑",
+    talk: "张嘴说话",
+    look_left: "左看",
+    look_right: "右看",
+    look_up: "上看",
+    look_down: "下看",
+    breath_peak: "呼吸峰值",
+    wind_sway: "微风吹拂",
+    happy: "开心",
+  };
   const presetNames = Object.keys(project.presets ?? {});
   const presetPillsHtml = presetNames
     .map(
       (name) =>
-        `<button type="button" class="preset-pill" data-preset="${escapeHtml(name)}">${escapeHtml(name)}</button>`,
+        `<button type="button" class="preset-pill" data-preset="${escapeHtml(name)}">${escapeHtml(presetLabels[name] ?? name)}</button>`,
     )
     .join("\n      ");
 
@@ -136,7 +149,7 @@ export function exportStandalonePlayer(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapeHtml(project.meta.name)} — OpenRig Player</title>
+  <title>${escapeHtml(project.meta.name)} — OpenRig 播放器</title>
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -254,20 +267,22 @@ export function exportStandalonePlayer(
         onStatus: (text) => { statusEl.textContent = text; },
       });
 
+      const PRESET_LABELS = ${escapeEmbeddedJson(presetLabels)};
       const renderPresetPills = () => {
         const keys = Object.keys(project.presets || {});
         const names = keys.length > 0 ? keys : initialPresetKeys;
         pillsContainer.textContent = "";
         for (const name of names) {
+          const label = PRESET_LABELS[name] || name;
           const pill = document.createElement("button");
           pill.type = "button";
           pill.className = "preset-pill" + (activePreset === name ? " active" : "");
           pill.dataset.preset = name;
-          pill.textContent = name;
+          pill.textContent = label;
           pill.addEventListener("click", () => {
             activePreset = name;
             loop.setPose((project.presets && project.presets[name]) || {});
-            statusEl.textContent = "姿态：" + name;
+            statusEl.textContent = "姿态：" + label;
             renderPresetPills();
           });
           pillsContainer.appendChild(pill);

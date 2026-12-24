@@ -877,12 +877,7 @@ export function ViewportCanvas() {
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-center">
           <div className="text-base font-medium text-[#eceff4]">尚未加载工程</div>
           <div className="max-w-md text-xs text-[#8f98a8]">
-            点击上方「示例立绘」「导入 PSD」「导入 PNG」或「打开 rig.json」即可直接在浏览器里预览与绑定；
-            或运行命令行
-            <code className="mx-1 rounded bg-[#252931] px-1.5 py-0.5 text-[#38bdf8]">
-              openrig demo ./tmp-demo && openrig studio ./tmp-demo
-            </code>
-            启动实时同步工作台。
+            点击上方「示例立绘」「导入 PSD」「导入 PNG」或「打开工程文件」即可直接预览与绑定。
           </div>
           <button
             type="button"
@@ -898,7 +893,7 @@ export function ViewportCanvas() {
         <span>缩放 {Math.round(zoom * 100)}%</span>
         {mode === "advanced" && vertexEditMode && selectedIsMesh ? (
           <span className="text-[#38bdf8]">
-            点选/Shift加选/框选顶点并拖拽记录 vertex_deltas · 已选 {selectedVertexIndices.length} · Esc 退出
+            点选 / Shift 加选 / 框选顶点拖拽精修 · 已选 {selectedVertexIndices.length} · 按 Esc 退出
           </span>
         ) : (
           <>

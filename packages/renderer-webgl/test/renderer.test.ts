@@ -137,7 +137,7 @@ describe("@openrig/renderer-webgl", () => {
 
     expect(html).toContain("\\u003c/script>.png");
     expect(html).toContain("\\u003c/script>\\u003cimg src=x>");
-    expect(html).toContain("<title>&lt;script&gt;alert(1)&lt;/script&gt; — OpenRig Player</title>");
+    expect(html).toContain("<title>&lt;script&gt;alert(1)&lt;/script&gt; — OpenRig 播放器</title>");
     expect(html).not.toContain("<img src=x>");
   });
 
@@ -270,7 +270,7 @@ describe("@openrig/renderer-webgl", () => {
     const html = readFileSync(join(outDir, "index.html"), "utf-8");
     expect(html).toContain("\\u003c/script>\\u003cscript>alert(1)\\u003c/script>");
     expect(html).toContain("\\u003c/script>\\u003cimg src=x>");
-    expect(html).toContain("<title>&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt; — OpenRig Player</title>");
+    expect(html).toContain("<title>&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt; — OpenRig 播放器</title>");
     expect(html).not.toContain("<script>alert(1)</script>");
     expect(html).not.toContain("<img src=x>");
   });

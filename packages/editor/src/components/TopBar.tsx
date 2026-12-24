@@ -53,7 +53,7 @@ export function TopBar() {
     try {
       await importProjectJsonFile(file);
     } catch (err) {
-      setStatus(`rig.json 打开失败：${err instanceof Error ? err.message : String(err)}`);
+      setStatus(`工程文件打开失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -80,7 +80,7 @@ export function TopBar() {
     a.download = "rig.json";
     a.click();
     URL.revokeObjectURL(url);
-    setStatus("已下载 rig.json（在 openrig studio 模式下可一键导出完整网页播放器）");
+    setStatus("已下载工程文件（在桌面端或本地实时同步模式下可一键导出独立网页播放器）");
   };
 
   const handleSelectDiagnostic = (diag: Diagnostic) => {
@@ -124,7 +124,7 @@ export function TopBar() {
       <div className="flex items-center gap-2 overflow-x-auto">
         <div className="flex shrink-0 items-center gap-2">
           <span className="inline-block h-2.5 w-2.5 rounded-sm bg-[#38bdf8]" aria-hidden="true" />
-          <span className="text-sm font-semibold tracking-tight text-[#eceff4]">OpenRig</span>
+          <span className="text-sm font-semibold tracking-tight text-[#eceff4]">OpenRig 动绘工坊</span>
         </div>
         <span className="h-4 w-px shrink-0 bg-[#2e333d]" aria-hidden="true" />
 
@@ -190,8 +190,9 @@ export function TopBar() {
           type="button"
           className="well-control shrink-0 rounded px-2 py-1 text-xs cursor-pointer"
           onClick={() => jsonRef.current?.click()}
+          title="打开本地 rig.json 工程文件"
         >
-          打开 rig.json
+          打开工程文件
         </button>
         <button
           type="button"
@@ -325,7 +326,7 @@ export function TopBar() {
             style={{ background: liveSync ? "#34d399" : "#565f70" }}
             aria-hidden="true"
           />
-          <span>{liveSync ? "Agent 实时同步" : "本地预览"}</span>
+          <span>{liveSync ? "本地实时同步" : "本地预览"}</span>
         </div>
         {liveSync && (
           <button
@@ -344,7 +345,7 @@ export function TopBar() {
           className="rounded bg-[#38bdf8] px-3 py-1 text-xs font-semibold text-[#0c1117] hover:bg-[#5ccbfa] cursor-pointer disabled:opacity-40"
           onClick={() => void handleExport(false)}
         >
-          {liveSync ? "导出播放器" : "导出 rig.json"}
+          {liveSync ? "导出播放器" : "导出工程文件"}
         </button>
       </div>
     </header>

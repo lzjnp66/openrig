@@ -6,9 +6,13 @@ const PRESET_LABELS: Record<string, string> = {
   blink: "闭眼",
   look_left: "左看",
   look_right: "右看",
+  look_up: "上看",
+  look_down: "下看",
   breath_peak: "呼吸峰值",
   wind_sway: "微风吹拂",
   smile: "微笑",
+  happy: "开心",
+  talk: "张嘴说话",
 };
 
 export function PoseStrip() {
@@ -69,7 +73,7 @@ export function PoseStrip() {
             {id !== "default" && (
               <button
                 type="button"
-                title={`删除预设 ${id}`}
+                title={`删除预设 ${PRESET_LABELS[id] ?? id}`}
                 onClick={() => removePreset(id)}
                 className={`rounded-r border px-1.5 py-1 text-[11px] cursor-pointer ${
                   activePose === id

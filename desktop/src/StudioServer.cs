@@ -592,7 +592,7 @@ namespace OpenRigDesktop
                     return;
                 }
 
-                string projectName = "OpenRig Character";
+                string projectName = "动态立绘角色";
                 if (projectObj.ContainsKey("meta"))
                 {
                     Dictionary<string, object> metaObj = projectObj["meta"] as Dictionary<string, object>;
@@ -699,15 +699,30 @@ namespace OpenRigDesktop
             bool singleFile,
             JavaScriptSerializer ser)
         {
+            Dictionary<string, string> presetLabels = new Dictionary<string, string>(StringComparer.Ordinal);
+            presetLabels["default"] = "默认";
+            presetLabels["blink"] = "闭眼";
+            presetLabels["smile"] = "微笑";
+            presetLabels["talk"] = "张嘴说话";
+            presetLabels["look_left"] = "左看";
+            presetLabels["look_right"] = "右看";
+            presetLabels["look_up"] = "上看";
+            presetLabels["look_down"] = "下看";
+            presetLabels["breath_peak"] = "呼吸峰值";
+            presetLabels["wind_sway"] = "微风吹拂";
+            presetLabels["happy"] = "开心";
+
             StringBuilder pills = new StringBuilder();
             for (int i = 0; i < presetNames.Count; i++)
             {
                 string name = presetNames[i];
+                string label;
+                if (!presetLabels.TryGetValue(name, out label)) label = name;
                 if (i > 0) pills.Append("\n      ");
                 pills.Append("<button type=\"button\" class=\"preset-pill\" data-preset=\"");
                 pills.Append(EscapeHtml(name));
                 pills.Append("\">");
-                pills.Append(EscapeHtml(name));
+                pills.Append(EscapeHtml(label));
                 pills.Append("</button>");
             }
 
@@ -729,7 +744,7 @@ namespace OpenRigDesktop
             sb.Append("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n");
             sb.Append("  <title>");
             sb.Append(EscapeHtml(projectName));
-            sb.Append(" — OpenRig Player</title>\n");
+            sb.Append(" — OpenRig 播放器</title>\n");
             sb.Append("  <style>\n");
             sb.Append("    * { box-sizing: border-box; }\n");
             sb.Append("    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #141619; color: #eceff4; font-family: system-ui, -apple-system, sans-serif; }\n");
@@ -780,17 +795,20 @@ namespace OpenRigDesktop
             sb.Append("      const pillsContainer = document.getElementById(\"preset-pills\");\n");
             sb.Append("      let tracking = true;\n      let webcamOn = false;\n      let micOn = false;\n      let activePreset = null;\n");
             sb.Append("      const loop = player.startLiveLoop({ transparent, onStatus: (text) => { statusEl.textContent = text; } });\n");
-            sb.Append("      const renderPresetPills = () => {\n");
+            sb.Append("      const PRESET_LABELS = ");
+            sb.Append(EscapeEmbeddedJson(ser.Serialize(presetLabels)));
+            sb.Append(";\n      const renderPresetPills = () => {\n");
             sb.Append("        const keys = Object.keys(project.presets || {});\n");
             sb.Append("        const names = keys.length > 0 ? keys : initialPresetKeys;\n");
             sb.Append("        pillsContainer.textContent = \"\";\n");
             sb.Append("        for (const name of names) {\n");
+            sb.Append("          const label = PRESET_LABELS[name] || name;\n");
             sb.Append("          const pill = document.createElement(\"button\");\n");
             sb.Append("          pill.type = \"button\";\n");
             sb.Append("          pill.className = \"preset-pill\" + (activePreset === name ? \" active\" : \"\");\n");
             sb.Append("          pill.dataset.preset = name;\n");
-            sb.Append("          pill.textContent = name;\n");
-            sb.Append("          pill.addEventListener(\"click\", () => { activePreset = name; loop.setPose((project.presets && project.presets[name]) || {}); statusEl.textContent = \"姿态：\" + name; renderPresetPills(); });\n");
+            sb.Append("          pill.textContent = label;\n");
+            sb.Append("          pill.addEventListener(\"click\", () => { activePreset = name; loop.setPose((project.presets && project.presets[name]) || {}); statusEl.textContent = \"姿态：\" + label; renderPresetPills(); });\n");
             sb.Append("          pillsContainer.appendChild(pill);\n        }\n      };\n      renderPresetPills();\n");
             sb.Append("      toggleBtn.addEventListener(\"click\", () => { tracking = !tracking; loop.setTracking(tracking); toggleBtn.textContent = tracking ? \"待机/跟随：开启\" : \"待机/跟随：待机\"; });\n");
             sb.Append("      webcamBtn.addEventListener(\"click\", async () => { const next = !webcamOn; webcamBtn.disabled = true; const ok = await loop.setWebcamTracking(next); if (ok) { webcamOn = next; webcamBtn.textContent = webcamOn ? \"摄像头面捕：开\" : \"摄像头面捕：关\"; webcamBtn.classList.toggle(\"active\", webcamOn); } else { webcamOn = false; webcamBtn.textContent = \"摄像头面捕：关\"; webcamBtn.classList.remove(\"active\"); } webcamBtn.disabled = false; });\n");
