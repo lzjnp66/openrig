@@ -7,3 +7,9 @@ tmp-*/
 *.tsbuildinfo
 .DS_Store
 Thumbs.db
+target/
+bin/
+!/runtimes/rust/src/bin/
+!/runtimes/rust/src/bin/**
+obj/
+NuGet/

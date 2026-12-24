@@ -1,0 +1,8 @@
+[package]
+name = "openrig-runtime"
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Pure std Rust native runtime evaluator for OpenRig IR v0.4.0"
+
+[dependencies]

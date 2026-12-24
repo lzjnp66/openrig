@@ -331,6 +331,24 @@ importers:
         specifier: workspace:*
         version: link:../spec
 
+  packages/player:
+    devDependencies:
+      '@openrig/core':
+        specifier: workspace:*
+        version: link:../core
+      '@openrig/modifiers':
+        specifier: workspace:*
+        version: link:../modifiers
+      '@openrig/renderer-webgl':
+        specifier: workspace:*
+        version: link:../renderer-webgl
+      '@openrig/spec':
+        specifier: workspace:*
+        version: link:../spec
+      esbuild:
+        specifier: ^0.24.2
+        version: 0.24.2
+
   packages/renderer-webgl:
     dependencies:
       '@openrig/core':

@@ -17,6 +17,10 @@
     "./psd-common": {
       "types": "./dist/psd-common.d.ts",
       "default": "./dist/psd-common.js"
+    },
+    "./segmentation": {
+      "types": "./dist/segmentation.d.ts",
+      "default": "./dist/segmentation.js"
     }
   },
   "files": [

@@ -1,45 +1,52 @@
-# OpenRig Architecture (v0.2)
+# OpenRig Architecture (v0.4 / M6)
 
 ## Layered Monorepo
 
 ```text
 packages/
-├── spec/            # Unified OpenRig IR schema v0.2 (Zod), v0.1->v0.2 migration, 30 atomic SceneOps & validation
-├── core/            # Pure TS evaluation runtime (Grid & Contour Delaunay Mesh, N-D Keyform & 2D corner synth,
-│                    # Deformer chain, Physics, Glue solver, Node-free demo-raw + pngjs demo generator)
+├── spec/            # Unified OpenRig IR schema v0.4.0 (Zod), v0.1–v0.3->v0.4 migration, 31 atomic SceneOps & validation
+├── core/            # Pure TS evaluation runtime (Grid & Contour Delaunay Mesh, N-D Keyform, 3D+ corner synth, curves,
+│                    # Deformer chain, Physics, Glue solver, canvasToWarpLocal/canvasToMeshLocal, demo-raw & demo)
 ├── modifiers/       # Pluggable Smart Modifiers: breath, blink, hair_sway, head_parallax, lip_sync (compile + bake parity)
-├── renderer-webgl/  # WebGL2 premultiplied-alpha + FBO mask renderer, cross-platform headless snapshot & player exporter
-├── importers/       # Pure JS PSD & auto-trimming PNG-folder importers, labeled overview, Node-free bilingual auto-rig
+├── renderer-webgl/  # WebGL2 premultiplied-alpha + tint + MaxRects atlas + batching + FBO mask renderer,
+│                    # decoupled ParameterDriver layer, side-effect-free player-core, headless snapshot & exporter
+├── player/          # Zero-runtime-dependency, tree-shakeable @openrig/player embedded WebGL2 SDK (+ /drivers)
+├── importers/       # Pure JS PSD & auto-trimming PNG-folder importers, labeled overview, Node-free EN/ZH/JP auto-rig,
+│                    # and optional single-image AI segmentation plugin interface (/segmentation)
 ├── cli/             # `openrig` CLI (10 commands) & local `studio` server (HTTP API + WS `/ws` live reload)
-├── mcp/             # Stdio MCP server exposing 10 orthogonal agent tools
+├── mcp/             # Stdio MCP server exposing 14 orthogonal agent tools
 └── editor/          # React + Vite + Tailwind + Zustand standalone & live-sync studio workbench
+runtimes/
+├── rust/            # Pure std Rust native evaluator implementing the 6-step Evaluation Pipeline + parity CLI/test
+├── unity/           # UPM package: pure C# evaluator (net8.0 ParityRunner) + Unity MonoBehaviour & HLSL shader
+├── godot/           # Godot 4 GDScript addon + premultiplied-alpha gdshader + headless parity_runner.gd
+└── parity/          # Procedural standard-rig fixture, golden_frames.json, golden_contact_sheet.png & Vitest parity suite
 skills/
 └── openrig-artist/  # Standard Agent SOP (SKILL.md)
 ```
 
 ## Evaluation Pipeline
 
-Each frame in `RigRuntime.step(dt, overrides, autoAnimate)` executes deterministically:
+Each frame in `RigRuntime.step(dt, overrides, autoAnimate)` (and native Rust / Unity C# / Godot 4 runtimes for baked IR) executes deterministically:
 
 1. **Modifier Compilation**: Enabled Smart Modifiers (`breath`, `blink`, `hair_sway`, `head_parallax`, `lip_sync`) compile into virtual parameters, deformers, keyforms, and physics rigs layered alongside native project definitions.
 2. **Parameter Assembly**: Start from parameter defaults, apply optional idle oscillators (`ParamBreath`, `ParamEyeLOpen`/`ParamEyeROpen`), then apply explicit pose overrides.
 3. **Physics Step**: Fixed-timestep (`1/120s`, clamped `dt <= 0.1s`) second-order spring-damper pendulums integrate velocity & wind gusts into output parameters.
-4. **Keyform Evaluation**: Group bindings by `(targetId, property)` and perform recursive N-D multilinear interpolation over `coords: Record<paramId, number>` with closest-coordinate fallback on sparse/incomplete grids (complemented offline by `buildCornerSynthesisOps` for 2D corner completion).
-5. **Mesh Generation & Sequential Parent-Chain Evaluation**: Generate cached grid or alpha-contour Delaunay meshes (`generateContourMeshFromRgba`), then walk each mesh and warp cage's ancestor chain (`MeshNode`, `RotationDeformer` with `translation`, and `M×N WarpDeformer` bilinear/Catmull-Rom bicubic) sequentially from nearest parent to root. (`debugWarps` walks the same chain; `canvasToWarpLocal` inverts it analytically for `MeshNode`/`RotationDeformer` and via bounded Newton-Raphson for `WarpDeformer`.)
-6. **Glue Seam Constraint Pass & Draw Sorting**: For each enabled `GlueConstraint` in `project.glue ?? []`, blend paired vertices `(indexA, indexB)` between `meshA` and `meshB` using `bias` and `strength * pair.weight`, recompute bounds on modified meshes, and emit `EvaluatedFrame` sorted by `drawOrder`.
+4. **Keyform Evaluation**: Group bindings by `(targetId, property, sortedAxes)` and perform recursive N-D multilinear interpolation with easing curves (`linear`, `ease_in`, `ease_out`, `ease_in_out`, `step`, cubic-bezier) and closest-coordinate fallback on sparse grids (complemented offline by `buildCornerSynthesisOps` for 2D/3D+ corner completion). Independent axis signatures compose per property (`multiplyColor` multiplicative, `screenColor` `a + b - a*b`).
+5. **Mesh Generation & Sequential Parent-Chain Evaluation**: Generate cached grid or alpha-contour Delaunay meshes, apply local `vertex_deltas`, then walk each mesh and warp cage's ancestor chain (`MeshNode`, `RotationDeformer`, and `M×N WarpDeformer` bilinear/clamped Catmull-Rom bicubic) sequentially from nearest parent to root.
+6. **Glue Seam Constraint Pass & Draw Sorting**: For each enabled `GlueConstraint`, blend paired vertices `(indexA, indexB)` between `meshA` and `meshB` using `bias` and `strength * pair.weight`, recompute bounds on modified meshes, and emit `EvaluatedFrame` stably sorted by dynamic `drawOrder`.
 
-## Evolution Slots (v0.1 → v0.2 → Full Live2D)
+## Milestone Capabilities Status (M0–M6)
 
-| Capability | Status (v0.2) | Mount Point / Implementation |
+| Capability | Status | Mount Point / Implementation |
 | :--- | :--- | :--- |
-| Auto contour CDT triangulation | **Shipped (v0.2)** | `generateContourMeshFromRgba` in `@openrig/core` + `"custom"` `contourParams` in `@openrig/spec` |
-| 2D corner synthesis & sparse grid fallback | **Shipped (v0.2)** | `buildCornerSynthesisOps` & closest-axis fallback in `@openrig/core` interpolator + `rig_synthesize_corners` MCP tool |
-| Glue seam constraints | **Shipped (v0.2)** | `GlueConstraint` in `@openrig/spec` + solver pass & `createAutoGluePairs` in `RigRuntime` (`@openrig/core`) |
-| Lip-sync semantic modifier | **Shipped (v0.2)** | `LipSyncModifier` in `@openrig/spec` & `lipSyncModifierPlugin` in `@openrig/modifiers` |
-| Heuristic bilingual auto-rigging | **Shipped (v0.2)** | `inferSemanticRole` & `suggestAutoRigOps` in `@openrig/importers/auto-rig` + `rig_auto_setup` / `--auto-rig` |
-| Real-time `ParameterDriver` & browser-lazy tracking | Future Slot (M1) | `ParameterDriver` decoupling (`@openrig/core` zero-DOM/zero-ML) & browser-lazy MediaPipe FaceLandmarker/audio tracking ([docs/roadmap.md](docs/roadmap.md)) |
-| Group-scoped PSD clipping & extended default parameters | Future Slot (M2) | Group-scoped clipping in `packages/importers/src/psd.ts` & seeded `ParamAngleZ`, `ParamMouth*`, `ParamEyeBall*` defaults ([docs/roadmap.md](docs/roadmap.md)) |
-| `vertex_deltas` / `drawOrder`, 3D+ synthesis & non-linear curves | Future Slot (M3) | `vertex_deltas` / `drawOrder` keyforms (`@openrig/spec` + `migrateProject`), 3D+ corner synthesis & non-linear keyform curves in `@openrig/core` ([docs/roadmap.md](docs/roadmap.md)) |
-| Tint shaders & texture atlas packing | Future Slot (M4) | `u_multiplyColor` / `u_screenColor` tint shaders & texture atlas packing in `@openrig/renderer-webgl` ([docs/roadmap.md](docs/roadmap.md)) |
-| Studio curve/mesh editing & Agent closed-loop refinement | Future Slot (M5) | Studio curve/mesh editing (`@openrig/editor`) & `@openrig/mcp` / `skills/openrig-artist/SKILL.md` closed-loop refinement ([docs/roadmap.md](docs/roadmap.md)) |
-| Single-image AI segmentation, `@openrig/player` & native runtimes | Future Slot (M6) | Single-image AI segmentation plugin (`@openrig/importers`), `@openrig/player` lightweight embedded npm SDK, and native Unity / Godot / Rust runtimes + golden contact-sheet parity tests ([docs/roadmap.md](docs/roadmap.md)) |
+| Auto contour CDT triangulation, Glue, Lip-sync, Auto-rig | **Shipped (v0.2)** | `@openrig/core`, `@openrig/modifiers`, `@openrig/importers/auto-rig` |
+| `--single-file` export, Vite subpath `base`, CI/Pages | **Shipped (M0)** | `@openrig/renderer-webgl`, `@openrig/cli`, `.github/workflows/` |
+| Real-time `ParameterDriver` & browser-lazy tracking | **Shipped (M1)** | `@openrig/renderer-webgl/drivers` (core/modifiers stay zero-DOM/zero-ML) |
+| Group-scoped PSD clipping & 11 standard parameters | **Shipped (M2)** | `@openrig/importers/psd-common`, Node + browser PSD parity, EN/ZH/JP auto-rig |
+| `vertex_deltas` / `drawOrder`, 3D+ synthesis & curves | **Shipped (M3)** | `@openrig/spec` (`0.3.0`), `evaluateCurve`, Boolean lattice `buildCornerSynthesisOps` |
+| Tint shaders & MaxRects texture atlas batching | **Shipped (M4)** | `@openrig/spec` (`0.4.0`), `FRAG_MESH_SRC`, `packages/renderer-webgl/src/atlas.ts` |
+| Studio vertex/curve/tint editing & 14-tool MCP/Skill loop | **Shipped (M5)** | `@openrig/editor`, `@openrig/mcp`, `skills/openrig-artist/SKILL.md` |
+| Single-image AI segmentation plugin interface | **Shipped (M6)** | `packages/importers/src/segmentation.ts` (`@openrig/importers/segmentation`) |
+| `@openrig/player` zero-dep embedded npm SDK | **Shipped (M6)** | `packages/player/` (`@openrig/player` & `@openrig/player/drivers`) |
+| Native Rust / Unity C# / Godot 4 runtimes + golden parity | **Shipped (M6)** | `runtimes/{rust,unity,godot,parity}/` |

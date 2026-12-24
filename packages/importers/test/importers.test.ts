@@ -6,11 +6,18 @@ import { PNG } from "pngjs";
 import { applyOperations, OpenRigProject, SCHEMA_VERSION, validateProject } from "@openrig/spec";
 import { describe, expect, it } from "vitest";
 import {
+  clearSegmentationPlugins,
+  getSegmentationPlugin,
+  ImageSegmentationPlugin,
   importPngFolderToProject,
   importPsdToProject,
+  importSingleImageWithSegmentation,
   inferSemanticRole,
+  listSegmentationPlugins,
+  registerSegmentationPlugin,
   STANDARD_IMPORT_PARAM_IDS,
   suggestAutoRigOps,
+  unregisterSegmentationPlugin,
 } from "../src/index.js";
 
 function makeSolidImageData(w: number, h: number, r: number, g: number, b: number, a = 255) {
@@ -543,6 +550,157 @@ describe("@openrig/importers", () => {
       expect(src, rel).not.toMatch(/from\s+["']node:/);
       expect(src, rel).not.toMatch(/from\s+["']pngjs["']/);
       expect(src, rel).not.toMatch(/from\s+["']ag-psd["']/);
+    }
+  });
+
+  it("supports optional single-image segmentation plugin registry, mask/rgba/bounds trimming, and auto-rig", async () => {
+    clearSegmentationPlugins();
+    const tmp = mkdtempSync(join(tmpdir(), "openrig-seg-test-"));
+    try {
+      const w = 80;
+      const h = 80;
+      const srcPngPath = join(tmp, "portrait.png");
+      const srcPng = makePngWithPadding(w, h, { x: 8, y: 8, w: 64, h: 64 });
+      writeFileSync(srcPngPath, srcPng);
+
+      const mockPlugin: ImageSegmentationPlugin = {
+        id: "mock-seg",
+        name: "Mock Segmenter",
+        async segment(input) {
+          // 1. mask extraction for head
+          const headMask = new Uint8Array(input.width * input.height);
+          for (let y = 12; y < 56; y++) {
+            for (let x = 20; x < 60; x++) {
+              headMask[y * input.width + x] = 255;
+            }
+          }
+          // 2. full-canvas rgba for eye_white_l
+          const eyeRgba = new Uint8Array(input.width * input.height * 4);
+          for (let y = 26; y < 34; y++) {
+            for (let x = 28; x < 38; x++) {
+              const i = (y * input.width + x) * 4;
+              eyeRgba[i] = 255;
+              eyeRgba[i + 1] = 255;
+              eyeRgba[i + 2] = 255;
+              eyeRgba[i + 3] = 255;
+            }
+          }
+          // 3. pre-cropped bounds + rgba for pupil_l
+          const pupilRgba = new Uint8Array(6 * 6 * 4);
+          for (let p = 0; p < 36; p++) {
+            pupilRgba[p * 4] = 30;
+            pupilRgba[p * 4 + 1] = 80;
+            pupilRgba[p * 4 + 2] = 200;
+            pupilRgba[p * 4 + 3] = 255;
+          }
+          // 4. pre-cropped bounds + rgba for mouth
+          const mouthRgba = new Uint8Array(12 * 6 * 4);
+          for (let p = 0; p < 72; p++) {
+            mouthRgba[p * 4] = 220;
+            mouthRgba[p * 4 + 1] = 100;
+            mouthRgba[p * 4 + 2] = 110;
+            mouthRgba[p * 4 + 3] = 255;
+          }
+          // 5. pre-cropped bounds + rgba for hair_front_l
+          const hairRgba = new Uint8Array(20 * 30 * 4);
+          for (let p = 0; p < 600; p++) {
+            hairRgba[p * 4] = 90;
+            hairRgba[p * 4 + 1] = 120;
+            hairRgba[p * 4 + 2] = 180;
+            hairRgba[p * 4 + 3] = 255;
+          }
+          // 6. empty layer to verify skipEmptyLayers
+          const emptyMask = new Uint8Array(input.width * input.height);
+
+          return [
+            { name: "head", mask: headMask, drawOrder: 10 },
+            { name: "eye_white_l", rgba: eyeRgba, drawOrder: 20 },
+            { name: "pupil_l", rgba: pupilRgba, bounds: { x: 30, y: 27, width: 6, height: 6 }, drawOrder: 30 },
+            { name: "mouth", rgba: mouthRgba, bounds: { x: 34, y: 44, width: 12, height: 6 }, drawOrder: 40 },
+            { name: "hair_front_l", rgba: hairRgba, bounds: { x: 18, y: 10, width: 20, height: 30 }, drawOrder: 50 },
+            { name: "empty_fx", mask: emptyMask, drawOrder: 60 },
+          ];
+        },
+      };
+
+      // Registry CRUD
+      registerSegmentationPlugin(mockPlugin);
+      expect(listSegmentationPlugins().map((p) => p.id)).toEqual(["mock-seg"]);
+      expect(getSegmentationPlugin("mock-seg")).toBe(mockPlugin);
+
+      // Run via registered ID from file path
+      const outDir1 = join(tmp, "out-file");
+      const res1 = await importSingleImageWithSegmentation(srcPngPath, outDir1, {
+        plugin: "mock-seg",
+        autoRig: true,
+        trim: true,
+      });
+      expect(res1.pluginId).toBe("mock-seg");
+      expect(res1.layerCount).toBe(5);
+      expect(res1.skippedLayers).toBe(1);
+      expect(existsSync(res1.rigPath)).toBe(true);
+      expect(existsSync(res1.overviewPath)).toBe(true);
+      expect(res1.project.parameters.map((p) => p.id)).toEqual([...STANDARD_IMPORT_PARAM_IDS]);
+
+      const v1 = validateProject(res1.project);
+      expect(v1.ok).toBe(true);
+      expect(v1.errors).toEqual([]);
+      expect(v1.warnings).toEqual([]);
+
+      const head = res1.project.nodes.find((n) => n.name === "head");
+      const eye = res1.project.nodes.find((n) => n.name === "eye_white_l");
+      const pupil = res1.project.nodes.find((n) => n.name === "pupil_l");
+      const mouth = res1.project.nodes.find((n) => n.name === "mouth");
+      const hair = res1.project.nodes.find((n) => n.name === "hair_front_l");
+      expect(head?.type === "mesh" && res1.project.assets[head.assetId].trimBox).toEqual([20, 12, 40, 44]);
+      expect(head?.type === "mesh" && head.position).toEqual([20, 12]);
+      expect(eye?.type === "mesh" && res1.project.assets[eye.assetId].trimBox).toEqual([28, 26, 10, 8]);
+      expect(pupil?.type === "mesh" && pupil.position).toEqual([30, 27]);
+      expect(pupil?.type === "mesh" && pupil.parentId).toBe(head!.id);
+      expect(pupil?.type === "mesh" && pupil.clipTo?.targetIds).toEqual([eye!.id]);
+      expect(mouth?.type === "mesh" && mouth.parentId).toBe(head!.id);
+      expect(hair?.type === "mesh" && hair.parentId).toBe(head!.id);
+      expect(res1.project.modifiers.some((m) => m.type === "lip_sync")).toBe(true);
+      expect(res1.project.modifiers.some((m) => m.type === "hair_sway")).toBe(true);
+
+      // Verify written PNG dimensions match trimBox exactly
+      const headPng = PNG.sync.read(readFileSync(join(outDir1, res1.project.assets[(head as { assetId: string }).assetId].path)));
+      expect(headPng.width).toBe(40);
+      expect(headPng.height).toBe(44);
+
+      // Run via direct plugin instance with in-memory RGBA
+      const memRgba = new Uint8ClampedArray(w * h * 4);
+      for (let i = 0; i < w * h; i++) {
+        memRgba[i * 4] = 200;
+        memRgba[i * 4 + 1] = 180;
+        memRgba[i * 4 + 2] = 170;
+        memRgba[i * 4 + 3] = 255;
+      }
+      const outDir2 = join(tmp, "out-mem");
+      const res2 = await importSingleImageWithSegmentation(
+        { rgba: memRgba, width: w, height: h, sourceName: "memory_char.png" },
+        outDir2,
+        { plugin: mockPlugin, autoRig: false },
+      );
+      expect(res2.layerCount).toBe(5);
+      expect(res2.project.meta.name).toBe("memory_char");
+      expect(validateProject(res2.project).ok).toBe(true);
+
+      expect(unregisterSegmentationPlugin("mock-seg")).toBe(true);
+      expect(getSegmentationPlugin("mock-seg")).toBeUndefined();
+      await expect(
+        importSingleImageWithSegmentation(srcPngPath, join(tmp, "out-missing"), {
+          plugin: "mock-seg",
+        }),
+      ).rejects.toThrow(/not registered/i);
+
+      // Static audit: no hardcoded cloud URLs or ML framework imports
+      const segSrc = readFileSync(join(__dirname, "../src/segmentation.ts"), "utf-8");
+      expect(segSrc).not.toMatch(/https?:\/\//i);
+      expect(segSrc).not.toMatch(/onnxruntime|tensorflow|torch|mediapipe/i);
+    } finally {
+      clearSegmentationPlugins();
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });

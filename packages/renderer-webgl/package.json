@@ -10,6 +10,14 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./atlas": {
+      "types": "./dist/atlas.d.ts",
+      "default": "./dist/atlas.js"
+    },
+    "./player-core": {
+      "types": "./dist/player-core.d.ts",
+      "default": "./dist/player-core.js"
+    },
     "./renderer": {
       "types": "./dist/renderer.d.ts",
       "default": "./dist/renderer.js"

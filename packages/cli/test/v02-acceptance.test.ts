@@ -42,6 +42,7 @@ describe("OpenRig v0.2 black-box CLI & cross-package acceptance", () => {
       "packages/modifiers/package.json",
       "packages/importers/package.json",
       "packages/renderer-webgl/package.json",
+      "packages/player/package.json",
       "packages/editor/package.json",
       "packages/cli/package.json",
       "packages/mcp/package.json",
@@ -254,7 +255,7 @@ describe("OpenRig v0.2 black-box CLI & cross-package acceptance", () => {
       .filter((entry) => entry.isDirectory() && existsSync(resolve(REPO_ROOT, "packages", entry.name, "package.json")))
       .map((entry) => entry.name)
       .sort();
-    expect(packageDirs).toHaveLength(8);
+    expect(packageDirs).toHaveLength(9);
 
     const manifestTargets = [
       { importerKey: ".", relPkgPath: "package.json" },

@@ -10,7 +10,9 @@
 - **纯数学求值内核 (`@openrig/core`)**：零 DOM 依赖，支持**基于 Alpha 轮廓的纯 TS Delaunay 网格生成**（`generateContourMeshFromRgba`）与矩形子网格、**3D+ N 维布尔格容斥角点自动合成**（`buildCornerSynthesisOps`，向后兼容 2D 四角合成）、**非线性曲线求值**（`evaluateCurve`）及稀疏多维网格最近邻插值、本地空间 `vertex_deltas` 叠加、动态 `drawOrder` 排序与 `multiplyColor` / `screenColor` 染色求值透传（不向子节点继承）、逐层顺序求值的父级变换链（`MeshNode`、`RotationDeformer` 含平移、`M×N WarpDeformer` 双线性 / Catmull-Rom 双三次插值及局部逆变换 `canvasToWarpLocal` / `canvasToMeshLocal`）、**接缝 Glue 约束求解**与自动配对（`createAutoGluePairs`）、固定时间步长（`1/120s`）弹簧阻尼摆物理，以及无 Node 依赖的 13 层程序化演示立绘生成器（`@openrig/core/demo-raw` & `@openrig/core/demo`）。
 - **语义积木与一键展开 (`@openrig/modifiers`)**：内置 5 种语义修改器——`breath`（呼吸）、`blink`（眨眼）、`hair_sway`（发丝柔体物理飘动）、`head_parallax`（伪 2.5D 视线与微转头，支持 `mesh` 与 `rotation_deformer` 头部节点）与 `lip_sync`（张嘴/微笑口型与下颌联动），均支持实时 `compile` 与无损 `bakeModifier`（禁止对未启用的修改器执行 Bake）。
 - **WebGL2 渲染器与导出 (`@openrig/renderer-webgl`)**：统一预乘 Alpha 防黑边、预乘安全 `u_multiplyColor` / `u_screenColor` 染色 Shader、MaxRects BSSF 纹理图集打包（含浏览器 1px 边缘外扩与超大贴图降级）、保序合批渲染与同遮罩 FBO 复用（`getLastFrameStats()`）、`normal/multiply/screen/add` 混合、离屏 FBO 正/反遮罩（`clipTo`）、跨平台（Windows/macOS/Linux）Chrome/Edge 无头渲染 `renderContactSheet` 与单帧 `renderPoseFrame`（支持 `useAtlas` 开关对比）；提供解耦的 `ParameterDriver` 实时驱动层（鼠标视线、Web Audio 麦克风口型及按需懒加载的 MediaPipe 摄像头面捕，平滑融合且失败自动回退）；一键导出带预设快切胶囊、驱动开关与重置按钮的独立网页/OBS（`?transparent=1`、支持 `?atlas=0/1`）或单文件 HTML 播放器。
-- **素材导入、自动绑定与识图辅助 (`@openrig/importers`)**：基于 `ag-psd`（纯 JS，零原生 C++ 依赖）解析分层 PSD（完整继承父图层组 `hidden`/`opacity` 与组作用域剪贴蒙版隔离，Node 与浏览器端共享 `@openrig/importers/psd-common`）与透明 PNG 文件夹（默认自动裁切透明边距并记录 `trimBox`），统一预置 11 项标准参数，导出带编号的 `labeled_overview.png`，并提供无 Node 依赖的中英日启发式自动绑定模块（`@openrig/importers/auto-rig`：`inferSemanticRole`、`suggestAutoRigOps`，支持幂等运行与剪贴附属层挂载）。
+- **素材导入、自动绑定与识图辅助 (`@openrig/importers`)**：基于 `ag-psd`（纯 JS，零原生 C++ 依赖）解析分层 PSD（完整继承父图层组 `hidden`/`opacity` 与组作用域剪贴蒙版隔离，Node 与浏览器端共享 `@openrig/importers/psd-common`）与透明 PNG 文件夹（默认自动裁切透明边距并记录 `trimBox`），统一预置 11 项标准参数，导出带编号的 `labeled_overview.png`，提供无 Node 依赖的中英日启发式自动绑定模块（`@openrig/importers/auto-rig`），以及**可选的单图 AI 分割插件接口**（`@openrig/importers/segmentation`，支持插件注册表、`mask`/`rgba`/`bounds` 自动裁切与 `auto-rig` 衔接，核心包零硬编码模型权重或云端 API）。
+- **轻量嵌入式 SDK (`@openrig/player`)**：零运行时依赖（不含 React、Zustand、`ag-psd`、`pngjs`、`playwright-core` 或 Node 内置模块）、支持 ESM tree-shaking，封装 `mountOpenRigPlayer` / `createEmbeddedPlayer`、`WebGL2RigRenderer`、图集打包、`RigRuntime` 与 5 个内置修改器，可选 `@openrig/player/drivers` 懒加载摄像头面捕与麦克风口型。
+- **原生多端运行时与金标准 Parity 测试 (`runtimes/`)**：提供零第三方依赖的 **Rust**（`runtimes/rust`，纯 `std`）、**Unity C#**（`runtimes/unity`，含 `MonoBehaviour` 与预乘 Alpha 着色器）及 **Godot 4 GDScript**（`runtimes/godot`，含 `Node2D` 与 `gdshader`）运行时，严格对齐 6 步求值流水线，并配备 `runtimes/parity` 标准夹具与金标准 `golden_contact_sheet.png` 跨端误差回归测试（`< 1e-3 px`）。
 - **CLI、Studio Server、MCP Server 与 Agent Skill**：
   - `openrig` CLI 提供 10 个子命令：`demo`（支持 `--raw` / `--auto-rig`）、`import`（支持 `--auto-rig`）、`inspect`、`validate`、`migrate`、`apply`、`bake`、`snapshot`、`export`、`studio`。
   - `openrig studio` 提供本地 HTTP API（`GET/PUT /api/project`、`GET /api/validate`、`POST /api/apply`、`POST /api/import-bundle`、`POST /api/export`）与 WebSocket `/ws` 实时热同步。
@@ -48,7 +50,7 @@ pnpm --filter @openrig/cli exec openrig export ./tmp-demo -o ./tmp-demo-player.h
 
 ## 路线图与规划
 
-当前基线已完成 **M0–M5**（**Next Up: M6**，`SCHEMA_VERSION = "0.4.0"`），轻量状态看板见 [PLAN.md](PLAN.md)，完整路线图与技术规格见 [docs/roadmap.md](docs/roadmap.md)：
+当前基线已完成 **M0–M6** 全部路线图里程碑（`SCHEMA_VERSION = "0.4.0"`，9 个 Workspace 包 + 3 个原生运行时），轻量状态看板见 [PLAN.md](PLAN.md)，完整路线图与技术规格见 [docs/roadmap.md](docs/roadmap.md)：
 
 - **M0 → M1**：清理 `@openrig/importers` 工作区链接、补齐 `--single-file` 离线导出与 `vite` 子路径 `base`（M0）；解耦 `ParameterDriver` 并接入浏览器懒加载面捕/音频驱动（M1）。
 - **M2**：修复 PSD 组内剪贴作用域、补全 `ParamAngleZ` / `ParamMouth*` / `ParamEyeBall*` 默认参数并增强自动绑定。

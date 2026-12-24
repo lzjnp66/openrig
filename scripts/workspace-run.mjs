@@ -18,6 +18,7 @@ const packages = [
   "modifiers",
   "importers",
   "renderer-webgl",
+  "player",
   "editor",
   "cli",
   "mcp",
@@ -39,6 +40,9 @@ for (const pkg of packages) {
   console.log(`\n==> [${mode}] @openrig/${pkg}`);
   if (mode === "typecheck") {
     runNode([tscBin, "-p", "tsconfig.json", "--noEmit"], pkgDir);
+  } else if (pkg === "player") {
+    runNode([tscBin, "-p", "tsconfig.json", "--emitDeclarationOnly"], pkgDir);
+    runNode([resolve(pkgDir, "scripts/build.mjs")], pkgDir);
   } else if (pkg === "editor") {
     const viteBin = resolve(pkgDir, "node_modules/vite/bin/vite.js");
     runNode([viteBin, "build"], pkgDir);
