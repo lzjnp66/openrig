@@ -1,61 +1,47 @@
 import { readPsd } from "ag-psd";
-import { BlendMode, migrateProject, OpenRigProject, SCHEMA_VERSION, SceneNode } from "@openrig/spec";
+import {
+  createDefaultImportParameters,
+  createDefaultImportPresets,
+  mapPsdBlendMode,
+  PsdLayerLike,
+  sanitizeLayerId,
+  walkPsdLayersScoped,
+} from "@openrig/importers/psd-common";
+import { migrateProject, OpenRigProject, SCHEMA_VERSION, SceneNode } from "@openrig/spec";
 
 export interface ImportedBrowserBundle {
   project: OpenRigProject;
   assetUrls: Record<string, string>;
 }
 
-function sanitizeId(raw: string, index: number): string {
-  const clean = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  return clean ? `${clean}_${index}` : `layer_${index}`;
+export interface BrowserPsdLayerLike extends PsdLayerLike {
+  canvas?: {
+    width: number;
+    height: number;
+    toDataURL(type?: string): string;
+  };
+  children?: BrowserPsdLayerLike[];
 }
 
-function mapBlendMode(mode?: string): BlendMode {
-  switch (mode) {
-    case "multiply":
-      return "multiply";
-    case "screen":
-      return "screen";
-    case "linear dodge":
-    case "add":
-      return "add";
-    default:
-      return "normal";
-  }
-}
-
-export async function importPsdInBrowser(file: File): Promise<ImportedBrowserBundle> {
-  const buf = await file.arrayBuffer();
-  const psd = readPsd(buf, { useImageData: false });
+export function buildBrowserPsdBundle(
+  psd: {
+    width: number;
+    height: number;
+    children?: BrowserPsdLayerLike[];
+  },
+  projectName: string,
+): ImportedBrowserBundle {
   const assets: OpenRigProject["assets"] = {};
   const assetUrls: Record<string, string> = {};
   const nodes: SceneNode[] = [];
 
   let index = 1;
-  let lastBase: string | null = null;
 
-  const walk = (
-    layers: typeof psd.children,
-    parentHidden = false,
-    parentOpacity = 1,
-  ) => {
-    if (!layers) return;
-    for (const layer of layers) {
-      const effectiveHidden = parentHidden || Boolean(layer.hidden);
-      const layerOpacity =
-        typeof layer.opacity === "number" ? Math.max(0, Math.min(1, layer.opacity)) : 1;
-      const effectiveOpacity = Math.max(0, Math.min(1, parentOpacity * layerOpacity));
-
-      if (layer.children && layer.children.length > 0) {
-        walk(layer.children, effectiveHidden, effectiveOpacity);
-        continue;
-      }
-      if (!layer.canvas) continue;
-      const id = sanitizeId(layer.name ?? "layer", index);
+  walkPsdLayersScoped<BrowserPsdLayerLike>(
+    psd.children,
+    ({ layer, effectiveHidden, effectiveOpacity, clipTargetIds }) => {
+      if (!layer.canvas) return null;
+      const id = sanitizeLayerId(layer.name ?? "layer", index);
       const dataUrl = layer.canvas.toDataURL("image/png");
       assets[id] = {
         path: `assets/layers/${id}.png`,
@@ -63,8 +49,6 @@ export async function importPsdInBrowser(file: File): Promise<ImportedBrowserBun
         height: layer.canvas.height,
       };
       assetUrls[id] = dataUrl;
-      const clipTo =
-        layer.clipping && lastBase ? { targetIds: [lastBase] } : undefined;
       nodes.push({
         id,
         type: "mesh",
@@ -80,47 +64,41 @@ export async function importPsdInBrowser(file: File): Promise<ImportedBrowserBun
         drawOrder: index * 10,
         opacity: effectiveOpacity,
         visible: !effectiveHidden,
-        blendMode: mapBlendMode(layer.blendMode),
-        ...(clipTo ? { clipTo } : {}),
+        blendMode: mapPsdBlendMode(layer.blendMode),
+        ...(clipTargetIds.length > 0 ? { clipTo: { targetIds: [...clipTargetIds] } } : {}),
         meshSpec: { kind: "grid", cols: 4, rows: 4 },
       });
-      if (!layer.clipping) lastBase = id;
       index++;
-    }
-  };
-  walk(psd.children);
+      return id;
+    },
+  );
 
   const project: OpenRigProject = {
     schemaVersion: SCHEMA_VERSION,
     meta: {
-      name: file.name.replace(/\.psd$/i, ""),
+      name: projectName,
       canvas: { width: psd.width, height: psd.height },
     },
     assets,
-    parameters: [
-      { id: "ParamAngleX", name: "转头 X", min: -30, max: 30, default: 0, group: "头部" },
-      { id: "ParamAngleY", name: "转头 Y", min: -30, max: 30, default: 0, group: "头部" },
-      { id: "ParamBreath", name: "呼吸", min: 0, max: 1, default: 0, group: "待机" },
-      { id: "ParamEyeLOpen", name: "左眼开合", min: 0, max: 1, default: 1, group: "眼部" },
-      { id: "ParamEyeROpen", name: "右眼开合", min: 0, max: 1, default: 1, group: "眼部" },
-      { id: "ParamWind", name: "微风强度", min: -1, max: 1, default: 0, group: "物理" },
-    ],
+    parameters: createDefaultImportParameters(),
     nodes,
     keyforms: [],
     modifiers: [],
     physics: [],
     glue: [],
-    presets: {
-      default: { ParamAngleX: 0, ParamAngleY: 0, ParamBreath: 0, ParamEyeLOpen: 1, ParamEyeROpen: 1, ParamWind: 0 },
-      blink: { ParamEyeLOpen: 0, ParamEyeROpen: 0 },
-      look_left: { ParamAngleX: -28, ParamAngleY: 4 },
-      look_right: { ParamAngleX: 28, ParamAngleY: -4 },
-      breath_peak: { ParamBreath: 1 },
-      wind_sway: { ParamWind: 1 },
-    },
+    presets: createDefaultImportPresets(),
   };
 
   return { project, assetUrls };
+}
+
+export async function importPsdInBrowser(file: File): Promise<ImportedBrowserBundle> {
+  const buf = await file.arrayBuffer();
+  const psd = readPsd(buf, { useImageData: false });
+  return buildBrowserPsdBundle(
+    psd as { width: number; height: number; children?: BrowserPsdLayerLike[] },
+    file.name.replace(/\.psd$/i, ""),
+  );
 }
 
 function loadBlobImage(file: File): Promise<HTMLImageElement> {
@@ -199,7 +177,7 @@ export async function importPngFilesInBrowser(files: File[]): Promise<ImportedBr
     outCtx.drawImage(srcCanvas, trimX, trimY, trimW, trimH, 0, 0, trimW, trimH);
 
     const baseName = file.name.replace(/\.png$/i, "");
-    const id = sanitizeId(baseName, index);
+    const id = sanitizeLayerId(baseName, index);
     assets[id] = {
       path: `assets/layers/${id}.png`,
       width: trimW,
@@ -236,27 +214,13 @@ export async function importPngFilesInBrowser(files: File[]): Promise<ImportedBr
       canvas: { width: maxW, height: maxH },
     },
     assets,
-    parameters: [
-      { id: "ParamAngleX", name: "转头 X", min: -30, max: 30, default: 0, group: "头部" },
-      { id: "ParamAngleY", name: "转头 Y", min: -30, max: 30, default: 0, group: "头部" },
-      { id: "ParamBreath", name: "呼吸", min: 0, max: 1, default: 0, group: "待机" },
-      { id: "ParamEyeLOpen", name: "左眼开合", min: 0, max: 1, default: 1, group: "眼部" },
-      { id: "ParamEyeROpen", name: "右眼开合", min: 0, max: 1, default: 1, group: "眼部" },
-      { id: "ParamWind", name: "微风强度", min: -1, max: 1, default: 0, group: "物理" },
-    ],
+    parameters: createDefaultImportParameters(),
     nodes,
     keyforms: [],
     modifiers: [],
     physics: [],
     glue: [],
-    presets: {
-      default: { ParamAngleX: 0, ParamAngleY: 0, ParamBreath: 0, ParamEyeLOpen: 1, ParamEyeROpen: 1, ParamWind: 0 },
-      blink: { ParamEyeLOpen: 0, ParamEyeROpen: 0 },
-      look_left: { ParamAngleX: -28, ParamAngleY: 4 },
-      look_right: { ParamAngleX: 28, ParamAngleY: -4 },
-      breath_peak: { ParamBreath: 1 },
-      wind_sway: { ParamWind: 1 },
-    },
+    presets: createDefaultImportPresets(),
   };
 
   return { project, assetUrls };

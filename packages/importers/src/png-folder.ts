@@ -4,19 +4,16 @@ import { PNG } from "pngjs";
 import { applyOperations, OpenRigProject, SCHEMA_VERSION, SceneNode } from "@openrig/spec";
 import { generateLabeledOverview, OverviewLayerItem } from "./atlas-labeler.js";
 import { suggestAutoRigOps } from "./auto-rig.js";
+import {
+  createDefaultImportParameters,
+  createDefaultImportPresets,
+  sanitizeLayerId,
+} from "./psd-common.js";
 import { ImportResult } from "./psd.js";
 
 export interface PngFolderImportOptions {
   trim?: boolean;
   autoRig?: boolean;
-}
-
-function sanitizeId(raw: string, index: number): string {
-  const clean = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  return clean ? `${clean}_${index}` : `layer_${index}`;
 }
 
 function trimPng(
@@ -97,7 +94,7 @@ export function importPngFolderToProject(
     if (rawPng.height > maxH) maxH = rawPng.height;
 
     const rawName = basename(file, extname(file));
-    const id = sanitizeId(rawName, idx + 1);
+    const id = sanitizeLayerId(rawName, idx + 1);
     const relPath = `assets/layers/${id}.png`;
 
     let outPng: PNG = rawPng;
@@ -147,27 +144,13 @@ export function importPngFolderToProject(
       canvas: { width: maxW, height: maxH },
     },
     assets,
-    parameters: [
-      { id: "ParamAngleX", name: "转头 X", min: -30, max: 30, default: 0, group: "头部" },
-      { id: "ParamAngleY", name: "转头 Y", min: -30, max: 30, default: 0, group: "头部" },
-      { id: "ParamBreath", name: "呼吸", min: 0, max: 1, default: 0, group: "待机" },
-      { id: "ParamEyeLOpen", name: "左眼开合", min: 0, max: 1, default: 1, group: "眼部" },
-      { id: "ParamEyeROpen", name: "右眼开合", min: 0, max: 1, default: 1, group: "眼部" },
-      { id: "ParamWind", name: "微风强度", min: -1, max: 1, default: 0, group: "物理" },
-    ],
+    parameters: createDefaultImportParameters(),
     nodes,
     keyforms: [],
     modifiers: [],
     physics: [],
     glue: [],
-    presets: {
-      default: { ParamAngleX: 0, ParamAngleY: 0, ParamBreath: 0, ParamEyeLOpen: 1, ParamEyeROpen: 1, ParamWind: 0 },
-      blink: { ParamEyeLOpen: 0, ParamEyeROpen: 0 },
-      look_left: { ParamAngleX: -28, ParamAngleY: 4 },
-      look_right: { ParamAngleX: 28, ParamAngleY: -4 },
-      breath_peak: { ParamBreath: 1 },
-      wind_sway: { ParamWind: 1 },
-    },
+    presets: createDefaultImportPresets(),
   };
 
   if (options?.autoRig) {

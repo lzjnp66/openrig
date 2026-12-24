@@ -68,9 +68,12 @@ const PARALLAX_AFFECTED_ROLES = new Set<SemanticRole>([
 const PARAM_DEFS: Record<string, ParameterDef> = {
   ParamAngleX: { id: "ParamAngleX", name: "转头 X", min: -30, max: 30, default: 0, group: "头部" },
   ParamAngleY: { id: "ParamAngleY", name: "转头 Y", min: -30, max: 30, default: 0, group: "头部" },
+  ParamAngleZ: { id: "ParamAngleZ", name: "歪头 Z", min: -30, max: 30, default: 0, group: "头部" },
   ParamBreath: { id: "ParamBreath", name: "呼吸", min: 0, max: 1, default: 0, group: "待机" },
   ParamEyeLOpen: { id: "ParamEyeLOpen", name: "左眼开合", min: 0, max: 1, default: 1, group: "眼部" },
   ParamEyeROpen: { id: "ParamEyeROpen", name: "右眼开合", min: 0, max: 1, default: 1, group: "眼部" },
+  ParamEyeBallX: { id: "ParamEyeBallX", name: "眼球 X", min: -1, max: 1, default: 0, group: "眼部" },
+  ParamEyeBallY: { id: "ParamEyeBallY", name: "眼球 Y", min: -1, max: 1, default: 0, group: "眼部" },
   ParamWind: { id: "ParamWind", name: "微风强度", min: -1, max: 1, default: 0, group: "物理" },
   ParamMouthOpenY: { id: "ParamMouthOpenY", name: "张嘴", min: 0, max: 1, default: 0, group: "口型" },
   ParamMouthForm: { id: "ParamMouthForm", name: "嘴型微笑", min: -1, max: 1, default: 0, group: "口型" },
@@ -117,7 +120,7 @@ export function inferSemanticRole(layerName: string): SemanticRole {
   // 1. Background
   if (
     hasAnyToken(tokens, ["bg", "background", "backdrop", "halo"]) ||
-    /背景|光环|底图/.test(raw)
+    /背景|光环|底图|バック/.test(raw)
   ) {
     return "bg";
   }
@@ -146,7 +149,7 @@ export function inferSemanticRole(layerName: string): SemanticRole {
       "wings",
       "tail",
     ]) ||
-    /饰品|配饰|发饰|蝴蝶结|帽子|眼镜|耳机|耳环|发卡|项链|围巾|翅膀|兽耳/.test(raw)
+    /饰品|配饰|发饰|蝴蝶结|帽子|眼镜|耳机|耳环|发卡|项链|围巾|翅膀|兽耳|リボン|メガネ|アクセ|髪飾り/.test(raw)
   ) {
     return "accessory";
   }
@@ -158,7 +161,7 @@ export function inferSemanticRole(layerName: string): SemanticRole {
     lower.includes("rear_hair") ||
     (hasAnyToken(tokens, ["hair"]) && hasAnyToken(tokens, ["back", "rear"])) ||
     hasAnyToken(tokens, ["ponytail", "twintail"]) ||
-    /后发|背发|后头发|马尾/.test(raw)
+    /后发|背发|后头发|马尾|双马尾|披发|後ろ髪|後髪|ツインテ|ポニテ/.test(raw)
   ) {
     return "hair_back";
   }
@@ -170,7 +173,7 @@ export function inferSemanticRole(layerName: string): SemanticRole {
     lower.includes("side_hair") ||
     (hasAnyToken(tokens, ["hair"]) && hasAnyToken(tokens, ["front", "side", "bang", "bangs"])) ||
     hasAnyToken(tokens, ["bang", "bangs", "ahoge", "sidelock", "sidelocks"]) ||
-    /前发|刘海|鬓角|侧发|呆毛/.test(raw)
+    /前发|刘海|鬓角|侧发|呆毛|侧刘海|八字刘海|前髪|横髪|もみあげ|アホ毛/.test(raw)
   ) {
     if (side === "l") return "hair_front_l";
     if (side === "r") return "hair_front_r";
@@ -178,19 +181,19 @@ export function inferSemanticRole(layerName: string): SemanticRole {
   }
 
   // Generic hair fallback -> hair_front_c / _l / _r
-  if (hasAnyToken(tokens, ["hair"]) || /头发|发丝/.test(raw)) {
+  if (hasAnyToken(tokens, ["hair"]) || /头发|发丝|髪/.test(raw)) {
     if (side === "l") return "hair_front_l";
     if (side === "r") return "hair_front_r";
     return "hair_front_c";
   }
 
   // 5. Composite face+brow label (e.g. "脸部与眉毛") -> head
-  if (/脸|面部|头部/.test(raw) && /眉/.test(raw)) {
+  if (/脸|面部|头部|顔/.test(raw) && /眉|まゆ/.test(raw)) {
     return "head";
   }
 
   // 6. Eyebrows (before eye)
-  if (hasAnyToken(tokens, ["eyebrow", "eyebrows", "brow", "brows"]) || /眉毛|眉宇|眉/.test(raw)) {
+  if (hasAnyToken(tokens, ["eyebrow", "eyebrows", "brow", "brows"]) || /眉毛|眉宇|眉|まゆ/.test(raw)) {
     return side === "r" ? "eyebrow_r" : "eyebrow_l";
   }
 
@@ -198,15 +201,16 @@ export function inferSemanticRole(layerName: string): SemanticRole {
   if (
     hasAnyToken(tokens, ["eyelid", "eyelids", "eyelash", "eyelashes", "lash", "lashes", "lid"]) ||
     (hasAnyToken(tokens, ["eye"]) && hasAnyToken(tokens, ["lid", "lash"])) ||
-    /眼睑|眼皮|睫毛|眼线/.test(raw)
+    /眼睑|眼皮|睫毛|眼线|双眼皮|上睫毛|下睫毛|まつげ|まつ毛|まぶた/.test(raw)
   ) {
     return side === "r" ? "eyelid_r" : "eyelid_l";
   }
 
-  // 8. Pupils / Iris (before eye_white)
+  // 8. Pupils / Iris / Eye Highlights (before eye_white)
   if (
     hasAnyToken(tokens, ["pupil", "pupils", "iris", "irises"]) ||
-    /瞳孔|眼瞳|虹膜|眼珠|瞳/.test(raw)
+    /(eye|瞳|目).*(highlight|高光|ハイライト)|(highlight|高光|ハイライト).*(eye|瞳|目)/i.test(raw) ||
+    /瞳孔|眼瞳|虹膜|眼珠|瞳|黒目/.test(raw)
   ) {
     return side === "r" ? "pupil_r" : "pupil_l";
   }
@@ -217,31 +221,31 @@ export function inferSemanticRole(layerName: string): SemanticRole {
     lower.includes("eyewhite") ||
     hasAnyToken(tokens, ["sclera", "eyeball", "eye", "eyes"]) ||
     (hasAnyToken(tokens, ["eye"]) && hasAnyToken(tokens, ["white", "base"])) ||
-    /眼白|白眼|巩膜|眼睛/.test(raw)
+    /眼白|白眼|巩膜|眼睛|白目|目白/.test(raw)
   ) {
     return side === "r" ? "eye_white_r" : "eye_white_l";
   }
 
   // 10. Ears
-  if (hasAnyToken(tokens, ["ear", "ears"]) || /耳朵|耳/.test(raw)) {
+  if (hasAnyToken(tokens, ["ear", "ears"]) || /耳朵|耳|みみ/.test(raw)) {
     return side === "r" ? "ear_r" : "ear_l";
   }
 
   // 11. Mouth / Lips / Jaw
   if (
-    hasAnyToken(tokens, ["mouth", "lip", "lips", "jaw", "tongue", "teeth"]) ||
-    /嘴巴|嘴唇|嘴|唇|口型|口腔/.test(raw) ||
+    hasAnyToken(tokens, ["mouth", "lip", "lips", "jaw", "chin", "tongue", "teeth"]) ||
+    /嘴巴|嘴唇|嘴|唇|口型|口腔|上唇|下唇|嘴角|口内|舌头|舌|牙齿|歯|くち|下巴|下颌/.test(raw) ||
     raw === "口"
   ) {
     return "mouth";
   }
 
   // 12. Neck
-  if (hasAnyToken(tokens, ["neck"]) || /脖子|颈部|颈/.test(raw)) {
+  if (hasAnyToken(tokens, ["neck"]) || /脖子|颈部|颈|首/.test(raw)) {
     return "neck";
   }
 
-  // 13. Body / Clothing (before head if "head_body"? no, usually distinct)
+  // 13. Body / Clothing
   if (
     hasAnyToken(tokens, [
       "body",
@@ -256,7 +260,8 @@ export function inferSemanticRole(layerName: string): SemanticRole {
       "shoulders",
       "collar",
     ]) ||
-    /身体|躯干|衣服|服装|水手服|上衣|胸部|肩膀|裙/.test(raw)
+    /身体|躯干|衣服|服装|水手服|上衣|胸部|肩膀|裙|胴体|上半身|下半身|胴/.test(raw) ||
+    /^(体|服)$/.test(raw)
   ) {
     return "body";
   }
@@ -264,7 +269,7 @@ export function inferSemanticRole(layerName: string): SemanticRole {
   // 14. Head / Face
   if (
     hasAnyToken(tokens, ["head", "face", "skin"]) ||
-    /头部|脸部|面部|面颊|脸|头/.test(raw)
+    /头部|脸部|面部|面颊|脸蛋|脸|头|顔|輪郭/.test(raw)
   ) {
     return "head";
   }
@@ -320,12 +325,60 @@ export function suggestAutoRigOps(project: OpenRigProject): SceneOp[] {
       (n) => n.id === "head" || inferSemanticRole(n.name) === "head",
     );
 
-  // 3. Parent facial features & front hair under detected head node
+  // 3. Parent facial features & front hair under detected head node,
+  //    then fixed-point parent unparented layers clipped solely to head/head-descendants.
   if (headNode) {
+    const effectiveParents = new Map<string, string | null>();
+    for (const n of project.nodes) effectiveParents.set(n.id, n.parentId);
+
+    const isHeadOrDescendant = (id: string): boolean => {
+      const seen = new Set<string>();
+      let cur: string | null | undefined = id;
+      while (cur && !seen.has(cur)) {
+        if (cur === headNode.id) return true;
+        seen.add(cur);
+        cur = effectiveParents.get(cur);
+      }
+      return false;
+    };
+
+    const createsCycle = (nodeId: string, parentId: string): boolean => {
+      const seen = new Set<string>();
+      let cur: string | null | undefined = parentId;
+      while (cur && !seen.has(cur)) {
+        if (cur === nodeId) return true;
+        seen.add(cur);
+        cur = effectiveParents.get(cur);
+      }
+      return false;
+    };
+
     for (const node of meshNodes) {
       const role = effectiveRoles.get(node.id) ?? "custom";
-      if (HEAD_CHILD_ROLES.has(role) && node.id !== headNode.id && node.parentId !== headNode.id) {
+      if (
+        HEAD_CHILD_ROLES.has(role) &&
+        node.id !== headNode.id &&
+        effectiveParents.get(node.id) !== headNode.id &&
+        !createsCycle(node.id, headNode.id)
+      ) {
+        effectiveParents.set(node.id, headNode.id);
         ops.push({ op: "set_parent", nodeId: node.id, parentId: headNode.id });
+      }
+    }
+
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const node of meshNodes) {
+        if (node.id === headNode.id) continue;
+        if (effectiveParents.get(node.id) !== null) continue;
+        const targets = node.clipTo?.targetIds;
+        if (!targets || targets.length === 0) continue;
+        if (targets.every((tid) => isHeadOrDescendant(tid)) && !createsCycle(node.id, headNode.id)) {
+          effectiveParents.set(node.id, headNode.id);
+          ops.push({ op: "set_parent", nodeId: node.id, parentId: headNode.id });
+          changed = true;
+        }
       }
     }
   }
@@ -375,6 +428,13 @@ export function suggestAutoRigOps(project: OpenRigProject): SceneOp[] {
       ops.push({ op: "upsert_parameter", parameter: { ...PARAM_DEFS[paramId] } });
     }
   };
+  const existingModifiersById = new Map(project.modifiers.map((m) => [m.id, m]));
+  const upsertModifierIfChanged = (mod: SmartModifier) => {
+    const existing = existingModifiersById.get(mod.id);
+    if (!existing || JSON.stringify(existing) !== JSON.stringify(mod)) {
+      ops.push({ op: "upsert_modifier", modifier: mod });
+    }
+  };
 
   const bodyIds = getRoleIds("body");
   const headIds = headNode ? [headNode.id] : [];
@@ -390,7 +450,7 @@ export function suggestAutoRigOps(project: OpenRigProject): SceneOp[] {
       scaleAmp: 0.018,
       periodSec: 3.4,
     };
-    ops.push({ op: "upsert_modifier", modifier: breathMod });
+    upsertModifierIfChanged(breathMod);
   }
 
   const leftEyeIds = [...getRoleIds("eye_white_l"), ...getRoleIds("pupil_l")];
@@ -417,7 +477,7 @@ export function suggestAutoRigOps(project: OpenRigProject): SceneOp[] {
       autoIntervalSec: 3.6,
       blinkDurationSec: 0.18,
     };
-    ops.push({ op: "upsert_modifier", modifier: blinkMod });
+    upsertModifierIfChanged(blinkMod);
   }
 
   const hairIds = [
@@ -442,7 +502,7 @@ export function suggestAutoRigOps(project: OpenRigProject): SceneOp[] {
       cols: 3,
       rows: 4,
     };
-    ops.push({ op: "upsert_modifier", modifier: hairMod });
+    upsertModifierIfChanged(hairMod);
   }
 
   if (headNode) {
@@ -457,6 +517,11 @@ export function suggestAutoRigOps(project: OpenRigProject): SceneOp[] {
 
     ensureParam("ParamAngleX");
     ensureParam("ParamAngleY");
+    ensureParam("ParamAngleZ");
+    if (pupilIds.length > 0) {
+      ensureParam("ParamEyeBallX");
+      ensureParam("ParamEyeBallY");
+    }
     const parallaxMod: SmartModifier = {
       id: "mod_head_parallax",
       type: "head_parallax",
@@ -469,11 +534,23 @@ export function suggestAutoRigOps(project: OpenRigProject): SceneOp[] {
       pupilIds,
       pupilRangePx: 11,
     };
-    ops.push({ op: "upsert_modifier", modifier: parallaxMod });
+    upsertModifierIfChanged(parallaxMod);
   }
 
-  const mouthIds = getRoleIds("mouth");
-  if (mouthIds.length > 0) {
+  const allMouthNodes = getRoleIds("mouth")
+    .map((id) => meshNodes.find((n) => n.id === id))
+    .filter((n): n is MeshNode => Boolean(n));
+  if (allMouthNodes.length > 0) {
+    const jawPattern = /\b(jaw|chin)\b|下巴|下颌/i;
+    const jawCandidates = allMouthNodes.filter((n) => jawPattern.test(n.name));
+    const nonJawCandidates = allMouthNodes.filter((n) => !jawPattern.test(n.name));
+    const mouthIds =
+      nonJawCandidates.length > 0
+        ? nonJawCandidates.map((n) => n.id)
+        : allMouthNodes.map((n) => n.id);
+    const jawIds =
+      nonJawCandidates.length > 0 ? jawCandidates.map((n) => n.id) : [];
+
     ensureParam("ParamMouthOpenY");
     ensureParam("ParamMouthForm");
     const lipSyncMod: SmartModifier = {
@@ -481,14 +558,14 @@ export function suggestAutoRigOps(project: OpenRigProject): SceneOp[] {
       type: "lip_sync",
       enabled: true,
       mouthIds,
-      jawIds: [],
+      jawIds,
       openScaleY: 1.65,
       openOffsetY: 4,
       smileScaleX: 1.14,
       smileOffsetY: -2.5,
       jawDropPx: 6,
     };
-    ops.push({ op: "upsert_modifier", modifier: lipSyncMod });
+    upsertModifierIfChanged(lipSyncMod);
   }
 
   return ops;

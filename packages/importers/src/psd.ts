@@ -18,13 +18,19 @@ initializeCanvas(
 );
 import {
   applyOperations,
-  BlendMode,
   OpenRigProject,
   SCHEMA_VERSION,
   SceneNode,
 } from "@openrig/spec";
 import { generateLabeledOverview, OverviewLayerItem } from "./atlas-labeler.js";
 import { suggestAutoRigOps } from "./auto-rig.js";
+import {
+  createDefaultImportParameters,
+  createDefaultImportPresets,
+  mapPsdBlendMode,
+  sanitizeLayerId,
+  walkPsdLayersScoped,
+} from "./psd-common.js";
 
 export interface PsdImportOptions {
   autoRig?: boolean;
@@ -36,28 +42,6 @@ export interface ImportResult {
   overviewPath: string;
   layerCount: number;
   project: OpenRigProject;
-}
-
-function sanitizeId(raw: string, index: number): string {
-  const clean = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  return clean ? `${clean}_${index}` : `layer_${index}`;
-}
-
-function mapBlendMode(mode?: string): BlendMode {
-  switch (mode) {
-    case "multiply":
-      return "multiply";
-    case "screen":
-      return "screen";
-    case "linear dodge":
-    case "add":
-      return "add";
-    default:
-      return "normal";
-  }
 }
 
 function imageDataToTrimmedPng(
@@ -97,34 +81,6 @@ function imageDataToTrimmedPng(
   return { png, offX: minX, offY: minY, width: w, height: h };
 }
 
-interface CollectedLeafLayer {
-  layer: Layer;
-  effectiveHidden: boolean;
-  effectiveOpacity: number;
-}
-
-function collectLeafLayers(
-  layers: Layer[] | undefined,
-  out: CollectedLeafLayer[] = [],
-  parentHidden = false,
-  parentOpacity = 1,
-): CollectedLeafLayer[] {
-  if (!layers) return out;
-  for (const layer of layers) {
-    const effectiveHidden = parentHidden || Boolean(layer.hidden);
-    const layerOpacity =
-      typeof layer.opacity === "number" ? Math.max(0, Math.min(1, layer.opacity)) : 1;
-    const effectiveOpacity = Math.max(0, Math.min(1, parentOpacity * layerOpacity));
-
-    if (layer.children && layer.children.length > 0) {
-      collectLeafLayers(layer.children, out, effectiveHidden, effectiveOpacity);
-    } else if (layer.imageData) {
-      out.push({ layer, effectiveHidden, effectiveOpacity });
-    }
-  }
-  return out;
-}
-
 export function importPsdToProject(
   psdPath: string,
   outputDir: string,
@@ -139,65 +95,62 @@ export function importPsdToProject(
   const layersDir = resolve(absOut, "assets", "layers");
   mkdirSync(layersDir, { recursive: true });
 
-  const leafLayers = collectLeafLayers(psd.children);
   const assets: OpenRigProject["assets"] = {};
   const nodes: SceneNode[] = [];
   const overviewItems: OverviewLayerItem[] = [];
 
-  let lastBaseNodeId: string | null = null;
   let index = 1;
 
-  for (const { layer, effectiveHidden, effectiveOpacity } of leafLayers) {
-    if (!layer.imageData) continue;
-    const trimmed = imageDataToTrimmedPng(layer.imageData as unknown as {
-      width: number;
-      height: number;
-      data: Uint8ClampedArray;
-    });
-    if (!trimmed) continue;
+  walkPsdLayersScoped<Layer>(
+    psd.children,
+    ({ layer, effectiveHidden, effectiveOpacity, clipTargetIds }) => {
+      if (!layer.imageData) return null;
+      const trimmed = imageDataToTrimmedPng(layer.imageData as unknown as {
+        width: number;
+        height: number;
+        data: Uint8ClampedArray;
+      });
+      if (!trimmed) return null;
 
-    const id = sanitizeId(layer.name ?? `layer`, index);
-    const relPath = `assets/layers/${id}.png`;
-    writeFileSync(resolve(absOut, relPath), PNG.sync.write(trimmed.png));
+      const id = sanitizeLayerId(layer.name ?? "layer", index);
+      const relPath = `assets/layers/${id}.png`;
+      writeFileSync(resolve(absOut, relPath), PNG.sync.write(trimmed.png));
 
-    const posX = (layer.left ?? 0) + trimmed.offX;
-    const posY = (layer.top ?? 0) + trimmed.offY;
+      const posX = (layer.left ?? 0) + trimmed.offX;
+      const posY = (layer.top ?? 0) + trimmed.offY;
 
-    assets[id] = {
-      path: relPath,
-      width: trimmed.width,
-      height: trimmed.height,
-      trimBox: [posX, posY, trimmed.width, trimmed.height],
-    };
+      assets[id] = {
+        path: relPath,
+        width: trimmed.width,
+        height: trimmed.height,
+        trimBox: [posX, posY, trimmed.width, trimmed.height],
+      };
 
-    const isClipping = Boolean(layer.clipping && lastBaseNodeId);
-    nodes.push({
-      id,
-      type: "mesh",
-      name: layer.name ?? id,
-      parentId: null,
-      assetId: id,
-      semanticRole: "custom",
-      position: [posX, posY],
-      pivot: [0.5, 0.5],
-      rotation: 0,
-      scale: [1, 1],
-      zDepth: 0,
-      drawOrder: index * 10,
-      opacity: effectiveOpacity,
-      visible: !effectiveHidden,
-      blendMode: mapBlendMode(layer.blendMode),
-      ...(isClipping && lastBaseNodeId ? { clipTo: { targetIds: [lastBaseNodeId] } } : {}),
-      meshSpec: { kind: "grid", cols: 4, rows: 4 },
-    });
+      nodes.push({
+        id,
+        type: "mesh",
+        name: layer.name ?? id,
+        parentId: null,
+        assetId: id,
+        semanticRole: "custom",
+        position: [posX, posY],
+        pivot: [0.5, 0.5],
+        rotation: 0,
+        scale: [1, 1],
+        zDepth: 0,
+        drawOrder: index * 10,
+        opacity: effectiveOpacity,
+        visible: !effectiveHidden,
+        blendMode: mapPsdBlendMode(layer.blendMode),
+        ...(clipTargetIds.length > 0 ? { clipTo: { targetIds: [...clipTargetIds] } } : {}),
+        meshSpec: { kind: "grid", cols: 4, rows: 4 },
+      });
 
-    if (!layer.clipping) {
-      lastBaseNodeId = id;
-    }
-
-    overviewItems.push({ index, id, name: layer.name ?? id, png: trimmed.png });
-    index++;
-  }
+      overviewItems.push({ index, id, name: layer.name ?? id, png: trimmed.png });
+      index++;
+      return id;
+    },
+  );
 
   let project: OpenRigProject = {
     schemaVersion: SCHEMA_VERSION,
@@ -206,27 +159,13 @@ export function importPsdToProject(
       canvas: { width: canvasW, height: canvasH },
     },
     assets,
-    parameters: [
-      { id: "ParamAngleX", name: "转头 X", min: -30, max: 30, default: 0, group: "头部" },
-      { id: "ParamAngleY", name: "转头 Y", min: -30, max: 30, default: 0, group: "头部" },
-      { id: "ParamBreath", name: "呼吸", min: 0, max: 1, default: 0, group: "待机" },
-      { id: "ParamEyeLOpen", name: "左眼开合", min: 0, max: 1, default: 1, group: "眼部" },
-      { id: "ParamEyeROpen", name: "右眼开合", min: 0, max: 1, default: 1, group: "眼部" },
-      { id: "ParamWind", name: "微风强度", min: -1, max: 1, default: 0, group: "物理" },
-    ],
+    parameters: createDefaultImportParameters(),
     nodes,
     keyforms: [],
     modifiers: [],
     physics: [],
     glue: [],
-    presets: {
-      default: { ParamAngleX: 0, ParamAngleY: 0, ParamBreath: 0, ParamEyeLOpen: 1, ParamEyeROpen: 1, ParamWind: 0 },
-      blink: { ParamEyeLOpen: 0, ParamEyeROpen: 0 },
-      look_left: { ParamAngleX: -28, ParamAngleY: 4 },
-      look_right: { ParamAngleX: 28, ParamAngleY: -4 },
-      breath_peak: { ParamBreath: 1 },
-      wind_sway: { ParamWind: 1 },
-    },
+    presets: createDefaultImportPresets(),
   };
 
   if (options?.autoRig) {

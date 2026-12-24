@@ -13,6 +13,10 @@
     "./auto-rig": {
       "types": "./dist/auto-rig.d.ts",
       "default": "./dist/auto-rig.js"
+    },
+    "./psd-common": {
+      "types": "./dist/psd-common.d.ts",
+      "default": "./dist/psd-common.js"
     }
   },
   "files": [

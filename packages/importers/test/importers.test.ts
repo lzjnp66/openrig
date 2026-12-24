@@ -9,6 +9,7 @@ import {
   importPngFolderToProject,
   importPsdToProject,
   inferSemanticRole,
+  STANDARD_IMPORT_PARAM_IDS,
   suggestAutoRigOps,
 } from "../src/index.js";
 
@@ -160,6 +161,105 @@ describe("@openrig/importers", () => {
     }
   });
 
+  it("isolates PSD clipping per group, propagates clipped groups, and emits all 11 standard parameters", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "openrig-psd-clip-scope-"));
+    try {
+      const psdPath = join(tmp, "scoped.psd");
+      const outDir = join(tmp, "proj");
+      const buf = writePsdBuffer({
+        width: 128,
+        height: 128,
+        children: [
+          {
+            name: "GroupA",
+            children: [
+              {
+                name: "baseA",
+                left: 0,
+                top: 0,
+                imageData: makeSolidImageData(32, 32, 200, 100, 100) as unknown as ImageData,
+              },
+            ],
+          },
+          {
+            name: "GroupB",
+            children: [
+              {
+                name: "firstB",
+                left: 10,
+                top: 10,
+                clipping: true,
+                imageData: makeSolidImageData(16, 16, 100, 200, 100) as unknown as ImageData,
+              },
+              {
+                name: "baseB",
+                left: 12,
+                top: 12,
+                imageData: makeSolidImageData(24, 24, 100, 100, 200) as unknown as ImageData,
+              },
+              {
+                name: "shadeB",
+                left: 14,
+                top: 14,
+                clipping: true,
+                imageData: makeSolidImageData(12, 12, 50, 50, 100) as unknown as ImageData,
+              },
+            ],
+          },
+          {
+            name: "ClippedGroup",
+            clipping: true,
+            children: [
+              {
+                name: "groupShade",
+                left: 16,
+                top: 16,
+                imageData: makeSolidImageData(12, 12, 255, 255, 0) as unknown as ImageData,
+              },
+            ],
+          },
+          {
+            name: "empty",
+            left: 0,
+            top: 0,
+            imageData: makeSolidImageData(8, 8, 0, 0, 0, 0) as unknown as ImageData,
+          },
+          {
+            name: "orphanAfterEmpty",
+            left: 20,
+            top: 20,
+            clipping: true,
+            imageData: makeSolidImageData(10, 10, 255, 0, 255) as unknown as ImageData,
+          },
+        ],
+      });
+      writeFileSync(psdPath, buf);
+
+      const res = importPsdToProject(psdPath, outDir);
+      expect(validateProject(res.project).ok).toBe(true);
+      expect(res.project.parameters.map((p) => p.id)).toEqual([...STANDARD_IMPORT_PARAM_IDS]);
+      expect(res.project.parameters).toHaveLength(11);
+
+      const byName = new Map(res.project.nodes.map((n) => [n.name, n]));
+      const firstB = byName.get("firstB");
+      const baseB = byName.get("baseB");
+      const shadeB = byName.get("shadeB");
+      const groupShade = byName.get("groupShade");
+      const orphan = byName.get("orphanAfterEmpty");
+
+      expect(firstB?.type === "mesh" && firstB.clipTo).toBeUndefined();
+      expect(shadeB?.type === "mesh" && shadeB.clipTo?.targetIds).toEqual([baseB!.id]);
+      expect(groupShade?.type === "mesh" && groupShade.clipTo?.targetIds).toEqual([
+        firstB!.id,
+        baseB!.id,
+        shadeB!.id,
+      ]);
+      expect(orphan?.type === "mesh" && orphan.clipTo).toBeUndefined();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("auto-trims PNG folder imports with trimBox and handles transparent fallback", () => {
     const tmp = mkdtempSync(join(tmpdir(), "openrig-png-trim-test-"));
     try {
@@ -179,6 +279,7 @@ describe("@openrig/importers", () => {
 
       const trimmedRes = importPngFolderToProject(inDir, outTrimmed, { autoRig: true });
       expect(trimmedRes.project.glue).toEqual([]);
+      expect(trimmedRes.project.parameters.map((p) => p.id)).toEqual([...STANDARD_IMPORT_PARAM_IDS]);
       expect(trimmedRes.project.meta.canvas).toEqual({ width: 512, height: 512 });
 
       const headNode = trimmedRes.project.nodes[0];
@@ -240,6 +341,16 @@ describe("@openrig/importers", () => {
       ["right_bangs", "hair_front_r"],
       ["中刘海", "hair_front_c"],
       ["蝴蝶结发饰", "accessory"],
+      ["前髪_左", "hair_front_l"],
+      ["後ろ髪", "hair_back"],
+      ["白目_L", "eye_white_l"],
+      ["黒目_R", "pupil_r"],
+      ["まつげ_右", "eyelid_r"],
+      ["まゆ_左", "eyebrow_l"],
+      ["上唇", "mouth"],
+      ["顔", "head"],
+      ["素体顔", "head"],
+      ["eye_highlight_l", "pupil_l"],
       ["fx_sparkles", "custom"],
     ];
 
@@ -354,10 +465,84 @@ describe("@openrig/importers", () => {
     expect(validateProject(partialRigged).ok).toBe(true);
   });
 
-  it("keeps auto-rig.ts strictly Node-free", () => {
-    const src = readFileSync(join(__dirname, "../src/auto-rig.ts"), "utf-8");
-    expect(src).not.toMatch(/from\s+["']node:/);
-    expect(src).not.toMatch(/from\s+["']pngjs["']/);
-    expect(src).not.toMatch(/from\s+["']ag-psd["']/);
+  it("parents clipped-to-head custom layers, routes jaw layers, and stays idempotent", () => {
+    const makeLayer = (
+      id: string,
+      name: string,
+      drawOrder: number,
+      clipTo?: { targetIds: string[] },
+    ) => ({
+      node: {
+        id,
+        type: "mesh" as const,
+        name,
+        parentId: null,
+        assetId: id,
+        semanticRole: "custom" as const,
+        position: [100, 100] as [number, number],
+        pivot: [0.5, 0.5] as [number, number],
+        rotation: 0,
+        scale: [1, 1] as [number, number],
+        zDepth: 0,
+        drawOrder,
+        opacity: 1,
+        visible: true,
+        blendMode: "normal" as const,
+        ...(clipTo ? { clipTo } : {}),
+        meshSpec: { kind: "grid" as const, cols: 4, rows: 4 },
+      },
+      asset: { path: `assets/layers/${id}.png`, width: 64, height: 64 },
+    });
+
+    const layers = [
+      makeLayer("head_base", "顔", 10),
+      makeLayer("blush_shadow", "blush_shadow", 20, { targetIds: ["head_base"] }),
+      makeLayer("pupil_l", "黒目_L", 30),
+      makeLayer("mouth_main", "上唇", 40),
+      makeLayer("jaw_main", "下颌", 50),
+    ];
+
+    const raw: OpenRigProject = {
+      schemaVersion: SCHEMA_VERSION,
+      meta: { name: "JP/Clipped AutoRig", canvas: { width: 512, height: 512 } },
+      assets: Object.fromEntries(layers.map((l) => [l.node.id, l.asset])),
+      parameters: [],
+      nodes: layers.map((l) => l.node),
+      keyforms: [],
+      modifiers: [],
+      physics: [],
+      glue: [],
+      presets: {},
+    };
+
+    const firstOps = suggestAutoRigOps(raw);
+    expect(firstOps.length).toBeGreaterThan(0);
+    const { project: rigged } = applyOperations(raw, firstOps);
+    expect(validateProject(rigged).ok).toBe(true);
+
+    const blush = rigged.nodes.find((n) => n.id === "blush_shadow");
+    expect(blush?.parentId).toBe("head_base");
+    expect(blush?.type === "mesh" && blush.clipTo?.targetIds).toEqual(["head_base"]);
+
+    const lipSync = rigged.modifiers.find((m) => m.type === "lip_sync");
+    expect(lipSync?.type === "lip_sync" && lipSync.mouthIds).toEqual(["mouth_main"]);
+    expect(lipSync?.type === "lip_sync" && lipSync.jawIds).toEqual(["jaw_main"]);
+
+    const paramIds = rigged.parameters.map((p) => p.id);
+    expect(paramIds).toContain("ParamAngleZ");
+    expect(paramIds).toContain("ParamEyeBallX");
+    expect(paramIds).toContain("ParamEyeBallY");
+
+    // Strict idempotency
+    expect(suggestAutoRigOps(rigged)).toEqual([]);
+  });
+
+  it("keeps auto-rig.ts and psd-common.ts strictly Node-free", () => {
+    for (const rel of ["../src/auto-rig.ts", "../src/psd-common.ts"]) {
+      const src = readFileSync(join(__dirname, rel), "utf-8");
+      expect(src, rel).not.toMatch(/from\s+["']node:/);
+      expect(src, rel).not.toMatch(/from\s+["']pngjs["']/);
+      expect(src, rel).not.toMatch(/from\s+["']ag-psd["']/);
+    }
   });
 });

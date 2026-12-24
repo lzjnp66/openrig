@@ -51,9 +51,12 @@ const EMPTY_VALIDATION: ValidationResult = { ok: true, errors: [], warnings: [] 
 const MODIFIER_PARAM_DEFS: Record<string, ParameterDef> = {
   ParamAngleX: { id: "ParamAngleX", name: "转头 X", min: -30, max: 30, default: 0, group: "头部" },
   ParamAngleY: { id: "ParamAngleY", name: "转头 Y", min: -30, max: 30, default: 0, group: "头部" },
+  ParamAngleZ: { id: "ParamAngleZ", name: "歪头 Z", min: -30, max: 30, default: 0, group: "头部" },
   ParamBreath: { id: "ParamBreath", name: "呼吸", min: 0, max: 1, default: 0, group: "待机" },
   ParamEyeLOpen: { id: "ParamEyeLOpen", name: "左眼开合", min: 0, max: 1, default: 1, group: "眼部" },
   ParamEyeROpen: { id: "ParamEyeROpen", name: "右眼开合", min: 0, max: 1, default: 1, group: "眼部" },
+  ParamEyeBallX: { id: "ParamEyeBallX", name: "眼球 X", min: -1, max: 1, default: 0, group: "眼部" },
+  ParamEyeBallY: { id: "ParamEyeBallY", name: "眼球 Y", min: -1, max: 1, default: 0, group: "眼部" },
   ParamWind: { id: "ParamWind", name: "微风强度", min: -1, max: 1, default: 0, group: "物理" },
   ParamMouthOpenY: { id: "ParamMouthOpenY", name: "张嘴", min: 0, max: 1, default: 0, group: "口型" },
   ParamMouthForm: { id: "ParamMouthForm", name: "嘴型", min: -1, max: 1, default: 0, group: "口型" },
