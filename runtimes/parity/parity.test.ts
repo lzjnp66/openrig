@@ -174,10 +174,10 @@ describe("M6 cross-engine parity suite", () => {
         if (useAtlas) {
           expect(maxDiff, "useAtlas=true maxDiff").toBeLessThanOrEqual(2);
         } else {
-          // Atlas sub-rect float32 UV rounding vs standalone [0, 1] UVs can shift ~0.002% of hard-edge silhouette pixels
+          // POT atlas vs NPOT standalone trilinear mipmap LOD & float32 UV rounding can shift <0.05% of hard-edge silhouette pixels
           expect(meanAbsDiff, "useAtlas=false meanAbsDiff").toBeLessThan(0.01);
           expect(gt2 / golden.data.length, "useAtlas=false outlier ratio").toBeLessThan(0.001);
-          expect(maxDiff, "useAtlas=false maxDiff").toBeLessThanOrEqual(8);
+          expect(maxDiff, "useAtlas=false maxDiff").toBeLessThanOrEqual(20);
         }
       }
     } finally {

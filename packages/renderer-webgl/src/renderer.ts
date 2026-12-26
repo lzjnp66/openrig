@@ -79,12 +79,22 @@ export interface WebGL2RendererOptions {
   useAtlas?: boolean;
   atlasMaxSize?: number;
   atlasPadding?: number;
+  preserveDrawingBuffer?: boolean;
+  mipmaps?: boolean;
+  atlasMaxMipLevel?: number;
 }
 
 export interface UploadTexturesOptions {
   useAtlas?: boolean;
   maxSize?: number;
   padding?: number;
+  mipmaps?: boolean;
+  maxMipLevel?: number;
+}
+
+interface ExtTextureFilterAnisotropicLike {
+  TEXTURE_MAX_ANISOTROPY_EXT: number;
+  MAX_TEXTURE_MAX_ANISOTROPY_EXT: number;
 }
 
 function getSourceDimensions(source: TexImageSource): { width: number; height: number } {
@@ -106,16 +116,16 @@ function toDrawableCanvasSource(
   source: TexImageSource,
   width: number,
   height: number,
-): CanvasImageSource {
+): { source: CanvasImageSource; tempCanvas: HTMLCanvasElement | null } {
   if (typeof ImageData !== "undefined" && source instanceof ImageData) {
     const tmp = document.createElement("canvas");
     tmp.width = width;
     tmp.height = height;
     const ctx = tmp.getContext("2d");
     if (ctx) ctx.putImageData(source, 0, 0);
-    return tmp;
+    return { source: tmp, tempCanvas: tmp };
   }
-  return source as CanvasImageSource;
+  return { source: source as CanvasImageSource, tempCanvas: null };
 }
 
 function compileShader(
@@ -177,6 +187,13 @@ export class WebGL2RigRenderer {
   private defaultUseAtlas: boolean;
   private defaultAtlasMaxSize?: number;
   private defaultAtlasPadding?: number;
+  private defaultMipmaps: boolean;
+  private defaultAtlasMaxMipLevel: number;
+  private anisoExt: ExtTextureFilterAnisotropicLike | null = null;
+  private maxAnisotropy = 1;
+  private posBufBytes = 0;
+  private uvBufBytes = 0;
+  private idxBufBytes = 0;
   private lastStats: RenderFrameStats = {
     drawCalls: 0,
     mainDrawCalls: 0,
@@ -212,7 +229,7 @@ export class WebGL2RigRenderer {
       alpha: true,
       premultipliedAlpha: true,
       antialias: true,
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: options?.preserveDrawingBuffer ?? false,
     });
     if (!gl) {
       throw new Error("WebGL2 context is unavailable on this canvas/browser");
@@ -221,6 +238,20 @@ export class WebGL2RigRenderer {
     this.defaultUseAtlas = options?.useAtlas ?? true;
     this.defaultAtlasMaxSize = options?.atlasMaxSize;
     this.defaultAtlasPadding = options?.atlasPadding;
+    this.defaultMipmaps = options?.mipmaps ?? true;
+    this.defaultAtlasMaxMipLevel = Math.max(0, Math.floor(options?.atlasMaxMipLevel ?? 3));
+    if (typeof gl.getExtension === "function") {
+      const ext = (gl.getExtension("EXT_texture_filter_anisotropic") ||
+        gl.getExtension("WEBKIT_EXT_texture_filter_anisotropic") ||
+        gl.getExtension("MOZ_EXT_texture_filter_anisotropic")) as ExtTextureFilterAnisotropicLike | null;
+      if (ext) {
+        this.anisoExt = ext;
+        const hwAniso = Number(gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT));
+        this.maxAnisotropy = Number.isFinite(hwAniso)
+          ? Math.min(4, Math.max(1, hwAniso))
+          : 1;
+      }
+    }
     this.program = createProgram(gl, VERT_SRC, FRAG_MESH_SRC);
 
     const vao = gl.createVertexArray();
@@ -293,7 +324,35 @@ export class WebGL2RigRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  uploadTexture(assetId: string, source: TexImageSource): void {
+  private applyTextureSampling(useMipmaps: boolean, maxMipLevel?: number): void {
+    const gl = this.gl;
+    const canMip =
+      useMipmaps &&
+      (maxMipLevel === undefined || maxMipLevel > 0) &&
+      typeof gl.generateMipmap === "function" &&
+      typeof gl.LINEAR_MIPMAP_LINEAR === "number";
+    if (canMip) {
+      if (maxMipLevel !== undefined && typeof gl.TEXTURE_MAX_LEVEL === "number") {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, maxMipLevel);
+      }
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      if (this.anisoExt && this.maxAnisotropy > 1 && typeof gl.texParameterf === "function") {
+        gl.texParameterf(
+          gl.TEXTURE_2D,
+          this.anisoExt.TEXTURE_MAX_ANISOTROPY_EXT,
+          this.maxAnisotropy,
+        );
+      }
+    } else {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    }
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+
+  uploadTexture(assetId: string, source: TexImageSource, mipmaps?: boolean): void {
     const gl = this.gl;
     if (this.atlasLayout && assetId in this.atlasLayout.placements) {
       delete this.atlasLayout.placements[assetId];
@@ -308,16 +367,13 @@ export class WebGL2RigRenderer {
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.applyTextureSampling(mipmaps ?? this.defaultMipmaps);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
   }
 
   /**
    * Uploads multiple asset textures, optionally packing them into shared atlas pages
-   * with 1px edge extrusion (in browser environments) to prevent bilinear bleed.
+   * with edge extrusion (in browser environments) and clamped mipmaps to prevent bleed.
    */
   uploadTextures(
     sources: Record<string, TexImageSource> | Map<string, TexImageSource>,
@@ -329,9 +385,10 @@ export class WebGL2RigRenderer {
     if (entries.length === 0) return null;
 
     const useAtlas = options?.useAtlas ?? this.defaultUseAtlas;
+    const useMipmaps = options?.mipmaps ?? this.defaultMipmaps;
     if (!useAtlas) {
       for (const [id, src] of entries) {
-        this.uploadTexture(id, src);
+        this.uploadTexture(id, src, useMipmaps);
       }
       return null;
     }
@@ -340,7 +397,13 @@ export class WebGL2RigRenderer {
     const rawMaxTex = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
     const hwMax = Number.isFinite(rawMaxTex) && rawMaxTex >= 16 ? rawMaxTex : 2048;
     const maxSize = Math.min(hwMax, options?.maxSize ?? this.defaultAtlasMaxSize ?? 2048);
-    const padding = options?.padding ?? this.defaultAtlasPadding ?? 2;
+    const padding = options?.padding ?? this.defaultAtlasPadding ?? (useMipmaps ? 8 : 2);
+    const maxSafeLevel = padding >= 8 ? 3 : padding >= 4 ? 2 : padding >= 2 ? 1 : 0;
+    const requestedMaxLevel = Math.max(
+      0,
+      Math.floor(options?.maxMipLevel ?? this.defaultAtlasMaxMipLevel),
+    );
+    const atlasMaxLevel = Math.min(requestedMaxLevel, maxSafeLevel);
 
     const sourceMap = new Map<string, TexImageSource>();
     const rects: Array<{ id: string; width: number; height: number }> = [];
@@ -350,7 +413,7 @@ export class WebGL2RigRenderer {
       if (width > 0 && height > 0) {
         rects.push({ id, width, height });
       } else {
-        this.uploadTexture(id, src);
+        this.uploadTexture(id, src, useMipmaps);
       }
     }
 
@@ -367,29 +430,93 @@ export class WebGL2RigRenderer {
         const pageCanvas = document.createElement("canvas");
         pageCanvas.width = page.width;
         pageCanvas.height = page.height;
-        const ctx = pageCanvas.getContext("2d");
-        if (!ctx) throw new Error("2D canvas context unavailable for texture atlas packing");
-        ctx.clearRect(0, 0, page.width, page.height);
-        ctx.imageSmoothingEnabled = false;
+        try {
+          const ctx = pageCanvas.getContext("2d");
+          if (!ctx) throw new Error("2D canvas context unavailable for texture atlas packing");
+          ctx.clearRect(0, 0, page.width, page.height);
+          ctx.imageSmoothingEnabled = false;
+          const extrude = Math.min(padding, 8);
 
-        for (const p of page.placements) {
-          const src = sourceMap.get(p.id);
-          if (!src) continue;
-          const drawSrc = toDrawableCanvasSource(src, p.width, p.height);
-          ctx.drawImage(drawSrc, p.x, p.y, p.width, p.height);
-          if (padding >= 1) {
-            // 1px edge and corner extrusion prevents bilinear bleed inside shared atlas pages
-            ctx.drawImage(drawSrc, 0, 0, p.width, 1, p.x, p.y - 1, p.width, 1);
-            ctx.drawImage(drawSrc, 0, p.height - 1, p.width, 1, p.x, p.y + p.height, p.width, 1);
-            ctx.drawImage(drawSrc, 0, 0, 1, p.height, p.x - 1, p.y, 1, p.height);
-            ctx.drawImage(drawSrc, p.width - 1, 0, 1, p.height, p.x + p.width, p.y, 1, p.height);
-            ctx.drawImage(drawSrc, 0, 0, 1, 1, p.x - 1, p.y - 1, 1, 1);
-            ctx.drawImage(drawSrc, p.width - 1, 0, 1, 1, p.x + p.width, p.y - 1, 1, 1);
-            ctx.drawImage(drawSrc, 0, p.height - 1, 1, 1, p.x - 1, p.y + p.height, 1, 1);
-            ctx.drawImage(drawSrc, p.width - 1, p.height - 1, 1, 1, p.x + p.width, p.y + p.height, 1, 1);
+          for (const p of page.placements) {
+            const src = sourceMap.get(p.id);
+            if (!src) continue;
+            const prepared = toDrawableCanvasSource(src, p.width, p.height);
+            try {
+              const drawSrc = prepared.source;
+              ctx.drawImage(drawSrc, p.x, p.y, p.width, p.height);
+              if (extrude >= 1) {
+                // Edge and corner extrusion prevents bilinear and mipmap bleed inside shared atlas pages
+                ctx.drawImage(drawSrc, 0, 0, p.width, 1, p.x, p.y - extrude, p.width, extrude);
+                ctx.drawImage(
+                  drawSrc,
+                  0,
+                  p.height - 1,
+                  p.width,
+                  1,
+                  p.x,
+                  p.y + p.height,
+                  p.width,
+                  extrude,
+                );
+                ctx.drawImage(drawSrc, 0, 0, 1, p.height, p.x - extrude, p.y, extrude, p.height);
+                ctx.drawImage(
+                  drawSrc,
+                  p.width - 1,
+                  0,
+                  1,
+                  p.height,
+                  p.x + p.width,
+                  p.y,
+                  extrude,
+                  p.height,
+                );
+                ctx.drawImage(drawSrc, 0, 0, 1, 1, p.x - extrude, p.y - extrude, extrude, extrude);
+                ctx.drawImage(
+                  drawSrc,
+                  p.width - 1,
+                  0,
+                  1,
+                  1,
+                  p.x + p.width,
+                  p.y - extrude,
+                  extrude,
+                  extrude,
+                );
+                ctx.drawImage(
+                  drawSrc,
+                  0,
+                  p.height - 1,
+                  1,
+                  1,
+                  p.x - extrude,
+                  p.y + p.height,
+                  extrude,
+                  extrude,
+                );
+                ctx.drawImage(
+                  drawSrc,
+                  p.width - 1,
+                  p.height - 1,
+                  1,
+                  1,
+                  p.x + p.width,
+                  p.y + p.height,
+                  extrude,
+                  extrude,
+                );
+              }
+            } finally {
+              if (prepared.tempCanvas) {
+                prepared.tempCanvas.width = 0;
+                prepared.tempCanvas.height = 0;
+              }
+            }
           }
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pageCanvas);
+        } finally {
+          pageCanvas.width = 0;
+          pageCanvas.height = 0;
         }
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pageCanvas);
       } else {
         // Headless / mock WebGL2 fallback without DOM canvas
         gl.texImage2D(
@@ -410,17 +537,14 @@ export class WebGL2RigRenderer {
         }
       }
 
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      this.applyTextureSampling(useMipmaps, atlasMaxLevel);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       this.atlasTextures.push(tex);
     }
 
     for (const id of layout.oversized) {
       const src = sourceMap.get(id);
-      if (src) this.uploadTexture(id, src);
+      if (src) this.uploadTexture(id, src, useMipmaps);
     }
 
     return layout;
@@ -500,6 +624,29 @@ export class WebGL2RigRenderer {
     }
   }
 
+  private uploadBuffer(
+    target: number,
+    buf: WebGLBuffer,
+    data: ArrayBufferView,
+    currentBytes: number,
+  ): number {
+    const gl = this.gl;
+    gl.bindBuffer(target, buf);
+    const needed = data.byteLength;
+    if (typeof gl.bufferSubData !== "function") {
+      gl.bufferData(target, data, gl.DYNAMIC_DRAW);
+      return needed;
+    }
+    if (needed > currentBytes) {
+      const allocBytes = Math.max(needed, currentBytes * 2, 1024);
+      gl.bufferData(target, allocBytes, gl.DYNAMIC_DRAW);
+      gl.bufferSubData(target, 0, data);
+      return allocBytes;
+    }
+    gl.bufferSubData(target, 0, data);
+    return currentBytes;
+  }
+
   private drawGeometry(
     vertices: Float32Array,
     uvs: Float32Array,
@@ -511,18 +658,22 @@ export class WebGL2RigRenderer {
     maskPass: boolean,
     useMask: boolean,
     invertMask: boolean,
-    state: { boundTex0: WebGLTexture | null; textureBinds: number },
+    state: {
+      boundTex0: WebGLTexture | null;
+      boundMaskTex: WebGLTexture | null | undefined;
+      textureBinds: number;
+    },
   ): void {
     const gl = this.gl;
 
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.uvBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, uvs, gl.DYNAMIC_DRAW);
-
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.idxBuf);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.DYNAMIC_DRAW);
+    this.posBufBytes = this.uploadBuffer(gl.ARRAY_BUFFER, this.posBuf, vertices, this.posBufBytes);
+    this.uvBufBytes = this.uploadBuffer(gl.ARRAY_BUFFER, this.uvBuf, uvs, this.uvBufBytes);
+    this.idxBufBytes = this.uploadBuffer(
+      gl.ELEMENT_ARRAY_BUFFER,
+      this.idxBuf,
+      indices,
+      this.idxBufBytes,
+    );
 
     if (state.boundTex0 !== texture) {
       gl.activeTexture(gl.TEXTURE0);
@@ -530,11 +681,13 @@ export class WebGL2RigRenderer {
       state.boundTex0 = texture;
       state.textureBinds++;
     }
-    gl.uniform1i(this.uTex, 0);
 
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, useMask ? this.maskTex : null);
-    gl.uniform1i(this.uMask, 1);
+    const wantMaskTex = useMask ? this.maskTex : null;
+    if (state.boundMaskTex !== wantMaskTex) {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, wantMaskTex);
+      state.boundMaskTex = wantMaskTex;
+    }
 
     gl.uniform1f(this.uOpacity, opacity);
     gl.uniform4f(
@@ -616,12 +769,18 @@ export class WebGL2RigRenderer {
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
     gl.enable(gl.BLEND);
+    gl.uniform1i(this.uTex, 0);
+    gl.uniform1i(this.uMask, 1);
     gl.uniform2f(this.uResolution, canvasW, canvasH);
     gl.uniform2f(this.uFrameSize, frame.width, frame.height);
     gl.uniform2f(this.uPan, pan[0], pan[1]);
     gl.uniform1f(this.uZoom, effZoom);
 
-    const drawState = { boundTex0: null as WebGLTexture | null, textureBinds: 0 };
+    const drawState = {
+      boundTex0: null as WebGLTexture | null,
+      boundMaskTex: undefined as WebGLTexture | null | undefined,
+      textureBinds: 0,
+    };
     let drawCalls = 0;
     let mainDrawCalls = 0;
     let maskPasses = 0;
@@ -633,6 +792,7 @@ export class WebGL2RigRenderer {
         // Unbind mask sampler before rendering into maskFbo to avoid WebGL2 feedback loops
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, null);
+        drawState.boundMaskTex = null;
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.maskFbo);
         gl.viewport(0, 0, this.maskW, this.maskH);
         gl.clearColor(0, 0, 0, 0);
@@ -759,5 +919,8 @@ export class WebGL2RigRenderer {
     gl.deleteBuffer(this.idxBuf);
     gl.deleteVertexArray(this.vao);
     gl.deleteProgram(this.program);
+    this.posBufBytes = 0;
+    this.uvBufBytes = 0;
+    this.idxBufBytes = 0;
   }
 }

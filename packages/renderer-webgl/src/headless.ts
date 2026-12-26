@@ -13,6 +13,7 @@ export interface ContactSheetOptions {
   tileHeight?: number;
   cols?: number;
   useAtlas?: boolean;
+  mipmaps?: boolean;
 }
 
 export interface RenderPoseFrameOptions {
@@ -24,6 +25,7 @@ export interface RenderPoseFrameOptions {
   warmupFrames?: number;
   clearColor?: [number, number, number, number];
   useAtlas?: boolean;
+  mipmaps?: boolean;
 }
 
 export const DEFAULT_POSES = [
@@ -186,6 +188,7 @@ export async function renderPoseFrame(
     warmupFrames,
     clearColor,
     useAtlas,
+    mipmaps: options.mipmaps,
   }).replace(/</g, "\\u003c");
 
   const html = `<!doctype html>
@@ -202,6 +205,8 @@ export async function renderPoseFrame(
         project: cfg.project,
         assetUrls: cfg.assetUrls,
         useAtlas: cfg.useAtlas,
+        preserveDrawingBuffer: true,
+        mipmaps: cfg.mipmaps,
       });
       player.renderPose(cfg.params, cfg.warmupFrames, cfg.clearColor);
       const stats = player.renderer.getLastFrameStats();
@@ -254,6 +259,7 @@ export async function renderContactSheet(
     sheetW,
     sheetH,
     useAtlas,
+    mipmaps: options.mipmaps,
   }).replace(/</g, "\\u003c");
 
   const html = `<!doctype html>
@@ -276,6 +282,8 @@ export async function renderContactSheet(
         project: cfg.project,
         assetUrls: cfg.assetUrls,
         useAtlas: cfg.useAtlas,
+        preserveDrawingBuffer: true,
+        mipmaps: cfg.mipmaps,
       });
 
       for (let i = 0; i < cfg.poses.length; i++) {

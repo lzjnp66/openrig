@@ -17,6 +17,8 @@ export interface EmbeddedRigBootData {
   assetUrls: Record<string, string>;
   transparent?: boolean;
   useAtlas?: boolean;
+  preserveDrawingBuffer?: boolean;
+  mipmaps?: boolean;
 }
 
 export interface LiveLoopHandle {
@@ -57,7 +59,11 @@ export async function createEmbeddedPlayer(
   canvas: HTMLCanvasElement,
   data: EmbeddedRigBootData,
 ): Promise<EmbeddedPlayerInstance> {
-  const renderer = new WebGL2RigRenderer(canvas);
+  const renderer = new WebGL2RigRenderer(canvas, {
+    useAtlas: data.useAtlas,
+    preserveDrawingBuffer: data.preserveDrawingBuffer,
+    mipmaps: data.mipmaps,
+  });
   const plugins = getBuiltinModifierPlugins();
   const runtime = new RigRuntime(data.project, plugins);
 
@@ -67,7 +73,16 @@ export async function createEmbeddedPlayer(
       loadedImages[assetId] = await loadImage(url);
     }),
   );
-  renderer.uploadTextures(loadedImages, { useAtlas: data.useAtlas ?? true });
+  renderer.uploadTextures(loadedImages, {
+    useAtlas: data.useAtlas ?? true,
+    mipmaps: data.mipmaps,
+  });
+  for (const key of Object.keys(loadedImages)) {
+    const img = loadedImages[key];
+    img.onload = null;
+    img.onerror = null;
+    delete loadedImages[key];
+  }
 
   return {
     runtime,

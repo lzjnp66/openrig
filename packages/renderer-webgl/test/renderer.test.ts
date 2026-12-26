@@ -453,9 +453,14 @@ describe("@openrig/renderer-webgl", () => {
     expect(planned[0].itemIndices).toEqual([0, 1]);
     expect(planned[1].itemIndices).toEqual([2]);
 
-    // Mock WebGL2 context verifying draw call reduction, texSubImage2D fallback, and mask reuse
+    // Mock WebGL2 context verifying draw call reduction, mipmaps, bufferSubData reuse, and mask reuse
     let nextObjId = 1;
     let drawCalls = 0;
+    let bufferDataCalls = 0;
+    let bufferSubDataCalls = 0;
+    let generateMipmapCalls = 0;
+    const texParams: Array<[number, number]> = [];
+    const capturedContextOpts: Array<WebGLContextAttributes | undefined> = [];
     const mockGl = {
       VERTEX_SHADER: 1,
       FRAGMENT_SHADER: 2,
@@ -487,7 +492,16 @@ describe("@openrig/renderer-webgl", () => {
       UNSIGNED_SHORT: 28,
       UNPACK_PREMULTIPLY_ALPHA_WEBGL: 29,
       MAX_TEXTURE_SIZE: 30,
+      LINEAR_MIPMAP_LINEAR: 31,
+      TEXTURE_MAX_LEVEL: 32,
       canvas: { width: 128, height: 128 },
+      getExtension: (name: string) =>
+        name === "EXT_texture_filter_anisotropic"
+          ? {
+              TEXTURE_MAX_ANISOTROPY_EXT: 0x84fe,
+              MAX_TEXTURE_MAX_ANISOTROPY_EXT: 0x84ff,
+            }
+          : null,
       createShader: () => ({ id: nextObjId++ }),
       shaderSource: () => {},
       compileShader: () => {},
@@ -506,7 +520,12 @@ describe("@openrig/renderer-webgl", () => {
       createBuffer: () => ({ id: nextObjId++ }),
       deleteBuffer: () => {},
       bindBuffer: () => {},
-      bufferData: () => {},
+      bufferData: () => {
+        bufferDataCalls++;
+      },
+      bufferSubData: () => {
+        bufferSubDataCalls++;
+      },
       getAttribLocation: () => 0,
       enableVertexAttribArray: () => {},
       vertexAttribPointer: () => {},
@@ -521,8 +540,14 @@ describe("@openrig/renderer-webgl", () => {
       pixelStorei: () => {},
       texImage2D: () => {},
       texSubImage2D: () => {},
-      texParameteri: () => {},
-      getParameter: (p: number) => (p === 30 ? 2048 : 0),
+      texParameteri: (_target: number, pname: number, param: number) => {
+        texParams.push([pname, param]);
+      },
+      texParameterf: () => {},
+      generateMipmap: () => {
+        generateMipmapCalls++;
+      },
+      getParameter: (p: number) => (p === 30 ? 2048 : p === 0x84ff ? 8 : 0),
       viewport: () => {},
       clearColor: () => {},
       clear: () => {},
@@ -541,7 +566,10 @@ describe("@openrig/renderer-webgl", () => {
     const mockCanvas = {
       width: 128,
       height: 128,
-      getContext: () => mockGl,
+      getContext: (_id: string, opts?: WebGLContextAttributes) => {
+        capturedContextOpts.push(opts);
+        return mockGl;
+      },
     } as unknown as HTMLCanvasElement;
 
     const makeMesh = (id: string, drawOrder: number, clipTo?: { targetIds: string[]; inverted?: boolean }): EvaluatedMesh => ({
@@ -578,9 +606,18 @@ describe("@openrig/renderer-webgl", () => {
     };
 
     const renderer = new WebGL2RigRenderer(mockCanvas);
+    expect(capturedContextOpts[0]?.preserveDrawingBuffer).toBe(false);
 
-    // Standalone: 10 draw calls
-    renderer.uploadTextures(sources, { useAtlas: false });
+    const preserveRenderer = new WebGL2RigRenderer(mockCanvas, { preserveDrawingBuffer: true });
+    expect(capturedContextOpts[1]?.preserveDrawingBuffer).toBe(true);
+    preserveRenderer.dispose();
+
+    // Standalone: 10 draw calls (mipmaps disabled check)
+    texParams.length = 0;
+    generateMipmapCalls = 0;
+    renderer.uploadTextures(sources, { useAtlas: false, mipmaps: false });
+    expect(generateMipmapCalls).toBe(0);
+    expect(texParams).toContainEqual([15, 13]);
     drawCalls = 0;
     renderer.render(frame10);
     const standaloneStats = renderer.getLastFrameStats();
@@ -588,14 +625,31 @@ describe("@openrig/renderer-webgl", () => {
     expect(standaloneStats.mainDrawCalls).toBe(10);
     expect(drawCalls).toBe(10);
 
-    // Atlas: 10 adjacent same-state layers merge into 1 draw call
+    // Atlas: 10 adjacent same-state layers merge into 1 draw call + clamped trilinear mipmaps
+    texParams.length = 0;
+    generateMipmapCalls = 0;
     renderer.uploadTextures(sources, { useAtlas: true });
+    expect(generateMipmapCalls).toBe(1);
+    expect(texParams).toContainEqual([15, 31]);
+    const maxLevelParam = texParams.find(([p]) => p === 32);
+    expect(maxLevelParam).toBeDefined();
+    expect(maxLevelParam![1]).toBeLessThanOrEqual(3);
+
     drawCalls = 0;
+    bufferDataCalls = 0;
+    bufferSubDataCalls = 0;
     renderer.render(frame10);
     const atlasStats = renderer.getLastFrameStats();
     expect(atlasStats.atlasPages).toBe(1);
     expect(atlasStats.mainDrawCalls).toBe(1);
     expect(drawCalls).toBe(1);
+
+    // Second render reuses GPU VBOs via bufferSubData with zero bufferData reallocations
+    bufferDataCalls = 0;
+    bufferSubDataCalls = 0;
+    renderer.render(frame10);
+    expect(bufferDataCalls).toBe(0);
+    expect(bufferSubDataCalls).toBeGreaterThanOrEqual(3);
 
     // Mask pass reuse: two masked layers sharing targetIds=["layer_0"] run only 1 mask pass
     const maskedFrame: EvaluatedFrame = {
@@ -878,6 +932,32 @@ describe("@openrig/renderer-webgl", () => {
       if (d > maxChannelDiff) maxChannelDiff = d;
     }
     expect(maxChannelDiff).toBeLessThanOrEqual(2);
+
+    // Downsampled 64x64 parity check verifies zero atlas mipmap bleed
+    const standaloneSmall = await renderPoseFrame(parityDir, {
+      outputPath: join(parityDir, "standalone-64.png"),
+      width: 64,
+      height: 64,
+      clearColor: [0, 0, 0, 0],
+      useAtlas: false,
+      mipmaps: true,
+    });
+    const atlasSmall = await renderPoseFrame(parityDir, {
+      outputPath: join(parityDir, "atlas-64.png"),
+      width: 64,
+      height: 64,
+      clearColor: [0, 0, 0, 0],
+      useAtlas: true,
+      mipmaps: true,
+    });
+    const imgSSmall = decodeRgbaPng(readFileSync(standaloneSmall.outputPath));
+    const imgASmall = decodeRgbaPng(readFileSync(atlasSmall.outputPath));
+    let maxSmallDiff = 0;
+    for (let i = 0; i < imgSSmall.data.length; i++) {
+      const d = Math.abs(imgSSmall.data[i] - imgASmall.data[i]);
+      if (d > maxSmallDiff) maxSmallDiff = d;
+    }
+    expect(maxSmallDiff).toBeLessThanOrEqual(4);
 
     // 2. Premultiplied multiply/screen tint pixel accuracy & transparent corner zero-bleed
     const renderTintFrame = async (
